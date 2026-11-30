@@ -35,12 +35,12 @@ on:
 # A pull_request run has no inputs, so it falls back to these. Edit the
 # fallbacks on the branch to choose what a PR run copies.
 #
-# Current set: the crash-debug workflows images (sha-12d25bc), which the
+# Current set: vault cherry-pick (sha- 55117be), which the
 # us-east-2 stage account needs for the enclave-workflows-secondary roll.
 env:
   TAGS: >-
-    ${{ inputs.tags || 'enclave-workflows-sha-12d25bc
-    host-sha-12d25bc on-chain-config-tracker-sha-12d25bc' }}
+    ${{ inputs.tags || 'enclave-workflows-sha- 55117be
+    host-sha- 55117be on-chain-config-tracker-sha- 55117be' }}
   SOURCE_ACCOUNT: ${{ inputs.source_account || '816722353863' }}
   SOURCE_REGION: ${{ inputs.source_region || 'us-west-2' }}
   ECR_REPOSITORY: ${{ inputs.repository || 'containers/enclave' }}
