@@ -464,7 +464,7 @@ func (s *enclaveServer) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 	// config-update hook.
 	currentHash := current.Hash()
 	if newHash == currentHash {
-		setConfigResp := types.SetConfigResponse{Config: current, DONName: donName}
+		setConfigResp := types.SetConfigResponse{Config: current}
 		att, err := s.attestor.CreateAttestation(setConfigResp.UserDataHash())
 		if err != nil {
 			http.Error(w, fmt.Sprintf("error creating attestation: %v", err), http.StatusInternalServerError)
@@ -537,7 +537,7 @@ func (s *enclaveServer) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 	}
 
 	resp.Applied = true
-	setConfigResp := types.SetConfigResponse{Config: newConfig, DONName: donName}
+	setConfigResp := types.SetConfigResponse{Config: newConfig}
 	att, err := s.attestor.CreateAttestation(setConfigResp.UserDataHash())
 	if err != nil {
 		http.Error(w, fmt.Sprintf("error creating attestation: %v", err), http.StatusInternalServerError)
@@ -568,8 +568,9 @@ func (s *enclaveServer) handleExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// s.configs is replaced on updates, never modified, so it can be shared.
 	s.configLock.Lock()
-	configs := s.configs.Clone()
+	configs := s.configs
 	s.configLock.Unlock()
 	allSigners := configs.AllSigners()
 

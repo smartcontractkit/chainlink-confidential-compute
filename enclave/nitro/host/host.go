@@ -251,9 +251,6 @@ func (h *hostServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Request)
 // restarted but the enclave stayed alive. Nodes fetch public keys before sending requests, so this
 // covers every DON.
 func (h *hostServer) maybeRecoverConfig(body []byte) error {
-	h.configMutex.Lock()
-	defer h.configMutex.Unlock()
-
 	var resp types.PublicKeyResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return err
@@ -261,10 +258,13 @@ func (h *hostServer) maybeRecoverConfig(body []byte) error {
 	if resp.Config.T == 0 || len(resp.Config.Signers) == 0 || len(resp.Config.MasterPublicKey) == 0 {
 		return errors.New("incomplete enclave config")
 	}
+
+	h.configMutex.Lock()
+	defer h.configMutex.Unlock()
 	if known, ok := h.configs.lookup(resp.Config.Signers[0]); ok && known.Hash() == resp.Config.Hash() {
 		return nil
 	}
-	h.configs.insert(resp.Config)
+	h.configs = h.configs.with(resp.Config)
 	h.logger.Infow("host recovered local config", "source", "publicKeys", "configHash", fmt.Sprintf("%x", resp.Config.Hash()), "T", resp.Config.T, "F", resp.Config.F)
 	return nil
 }
@@ -279,10 +279,10 @@ func (h *hostServer) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		h.configMutex.Lock()
 		if len(configResp.Configs) == 0 {
-			h.configs.insert(configResp.Config)
+			h.configs = h.configs.with(configResp.Config)
 		}
 		for _, cfg := range configResp.Configs {
-			h.configs.insert(cfg)
+			h.configs = h.configs.with(cfg)
 		}
 		h.configMutex.Unlock()
 		h.logger.Infow("host updated local config", "T", configResp.Config.T, "F", configResp.Config.F)
@@ -301,7 +301,7 @@ func (h *hostServer) handleUpdateConfig(w http.ResponseWriter, r *http.Request) 
 		}
 		if configResp.Applied {
 			h.configMutex.Lock()
-			h.configs.insert(configResp.Config)
+			h.configs = h.configs.with(configResp.Config)
 			h.configMutex.Unlock()
 			h.logger.Infow("host updated local config via quorum update", "T", configResp.Config.T, "F", configResp.Config.F)
 		}
@@ -525,7 +525,7 @@ func (h *hostServer) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.configMutex.RLock()
-	configs := h.configs.clone()
+	configs := h.configs
 	h.configMutex.RUnlock()
 	// If there are no configs, the node is not configured. Reject the request.
 	if configs.len() == 0 {

@@ -409,6 +409,8 @@ type SetConfigResponse struct {
 	Config      EnclaveConfig `json:"config"`
 	Attestation []byte        `json:"attestation"`
 	// DONName is the CapReg name of the DON of Config; empty for the legacy config.
+	// Not attested: Config's signers identify the DON, and nodes verify vote
+	// attestations over Config alone.
 	DONName string `json:"donName,omitempty"`
 	// Configs is set when the request set per-DON configs.
 	Configs map[string]EnclaveConfig `json:"configs,omitempty"`
@@ -434,9 +436,6 @@ func (sr *SetConfigResponse) UserDataHash() []byte {
 	data = append(data, []byte("\nSetConfigResponse\n")...)
 	enclaveConfigHash := sr.Config.Hash()
 	data = append(data, enclaveConfigHash[:]...)
-	if sr.DONName != "" {
-		data = append(data, []byte("\nDONName\n"+sr.DONName)...)
-	}
 	if len(sr.Configs) > 0 {
 		keys := make([]string, 0, len(sr.Configs))
 		for k := range sr.Configs {

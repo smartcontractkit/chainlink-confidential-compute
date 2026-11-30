@@ -11,9 +11,9 @@ import (
 var shardSuffix = regexp.MustCompile(`^(.+)_shard-(\d+)$`)
 
 // ParseCapRegDONName splits a CapReg DON name ("<name>_shard-N") into the
-// workflow DON name the gateway routes by and the shard index. A name without
+// canonical DON name the gateway routes by and the shard index. A name without
 // the suffix is shard 0.
-func ParseCapRegDONName(capRegDONName string) (workflowDONName string, shardIndex int) {
+func ParseCapRegDONName(capRegDONName string) (canonicalDONName string, shardIndex int) {
 	m := shardSuffix.FindStringSubmatch(capRegDONName)
 	if m == nil {
 		return capRegDONName, 0

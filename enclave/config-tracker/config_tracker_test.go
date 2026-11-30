@@ -232,7 +232,7 @@ func TestCheckUpdates_Success_UpdateNeeded(t *testing.T) {
 		assert.NoError(t, err)
 
 		var config types.EnclaveConfig
-		err = json.Unmarshal(configReq.Config, &config)
+		err = json.Unmarshal(configReq.Config, &config) //nolint:staticcheck // tracker still sends the legacy field
 		assert.NoError(t, err)
 
 		// Verify the config contains the DON node IDs
@@ -296,7 +296,7 @@ func TestCheckUpdates_UnconfiguredEnclave_SetsInitialConfig(t *testing.T) {
 		var configReq types.ConfigRequest
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&configReq))
 		var config types.EnclaveConfig
-		require.NoError(t, json.Unmarshal(configReq.Config, &config))
+		require.NoError(t, json.Unmarshal(configReq.Config, &config)) //nolint:staticcheck // tracker still sends the legacy field
 
 		// The initial config carries the DON signers, requiredF, and the tracker's
 		// seeded initial T / master public key.

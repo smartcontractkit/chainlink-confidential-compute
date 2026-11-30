@@ -288,7 +288,7 @@ func setTestConfig(t *testing.T, host *hostServer, config types.EnclaveConfig) {
 	t.Helper()
 	host.configs = &configMirror{}
 	if !config.IsZero() {
-		host.configs.insert(config)
+		host.configs = host.configs.with(config)
 	}
 }
 
@@ -477,18 +477,16 @@ func TestPublicKeysTeachesHostEachDON(t *testing.T) {
 	assert.True(t, ok)
 }
 
-func TestConfigMirrorInsertDropsOverlapping(t *testing.T) {
+func TestConfigMirrorWithDropsOverlapping(t *testing.T) {
 	a := newTestDON(t, 2, 0).config
 	b := newTestDON(t, 1, 0).config
-	m := &configMirror{}
-	m.insert(a)
-	m.insert(b)
+	m := (&configMirror{}).with(a).with(b)
 	require.Equal(t, 2, m.len())
 
 	// A node moves from a to b: the new b drops the stale a.
 	moved := b.Copy()
 	moved.Signers = append(moved.Signers, a.Signers[1])
-	m.insert(moved)
+	m = m.with(moved)
 	assert.Equal(t, 1, m.len())
 	got, ok := m.lookup(a.Signers[1])
 	require.True(t, ok)

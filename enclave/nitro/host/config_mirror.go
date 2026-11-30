@@ -11,27 +11,29 @@ import (
 // from enclave responses. It needs no DON names: a signer belongs to exactly
 // one config. The enclave re-checks everything, so a stale mirror only costs
 // liveness until the next response for that DON corrects it.
-// Not safe for concurrent use.
+// A mirror is never modified, so readers can share it without copying.
 type configMirror struct {
 	configs []types.EnclaveConfig
 }
 
-// insert stores cfg, dropping stored configs that share a signer with it:
-// those predate cfg, e.g. a node that moved between shards.
-func (m *configMirror) insert(cfg types.EnclaveConfig) {
-	m.configs = slices.DeleteFunc(m.configs, func(old types.EnclaveConfig) bool {
-		return slices.ContainsFunc(old.Signers, func(s []byte) bool {
-			return slices.ContainsFunc(cfg.Signers, func(n []byte) bool { return bytes.Equal(s, n) })
-		})
-	})
-	m.configs = append(m.configs, cfg.Copy())
+// with returns a mirror that adds cfg and drops stored configs that share a
+// signer with it: those predate cfg, e.g. a node that moved between shards.
+func (m *configMirror) with(cfg types.EnclaveConfig) *configMirror {
+	out := &configMirror{configs: make([]types.EnclaveConfig, 0, len(m.configs)+1)}
+	for _, old := range m.configs {
+		if !slices.ContainsFunc(cfg.Signers, func(s []byte) bool { return containsSigner(old, s) }) {
+			out.configs = append(out.configs, old)
+		}
+	}
+	out.configs = append(out.configs, cfg.Copy())
+	return out
 }
 
-// lookup returns the config that contains signer.
+// lookup returns the config that contains signer. Callers must not modify it.
 func (m *configMirror) lookup(signer []byte) (types.EnclaveConfig, bool) {
 	for _, cfg := range m.configs {
 		if containsSigner(cfg, signer) {
-			return cfg.Copy(), true
+			return cfg, true
 		}
 	}
 	return types.EnclaveConfig{}, false
@@ -46,14 +48,6 @@ func (m *configMirror) allSigners() [][]byte {
 }
 
 func (m *configMirror) len() int { return len(m.configs) }
-
-func (m *configMirror) clone() *configMirror {
-	out := &configMirror{}
-	for _, cfg := range m.configs {
-		out.configs = append(out.configs, cfg.Copy())
-	}
-	return out
-}
 
 func containsSigner(cfg types.EnclaveConfig, signer []byte) bool {
 	return slices.ContainsFunc(cfg.Signers, func(s []byte) bool { return bytes.Equal(s, signer) })

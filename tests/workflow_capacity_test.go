@@ -116,7 +116,7 @@ func TestConfidentialWorkflowsCapacityE2E(t *testing.T) {
 	configNode := node
 	configNode.EnclaveURL = local.ConfigURLs[0]
 	httpClient := &http.Client{Timeout: 3 * time.Minute}
-	_, err = util.SetNodeConfig(t.Context(), configNode, types.ConfigRequest{Config: config}, httpClient)
+	_, err = util.SetNodeConfig(t.Context(), configNode, types.ConfigRequest{Config: config}, httpClient) //nolint:staticcheck // legacy request
 	require.NoError(t, err)
 	pool, err := enclaveclient.NewPoolWithConfig(local.Enclaves, nil, httpClient, enclaveclient.PoolConfig{
 		Cache: enclaveclient.DefaultCacheConfig, Session: enclaveclient.DefaultSessionConfig,

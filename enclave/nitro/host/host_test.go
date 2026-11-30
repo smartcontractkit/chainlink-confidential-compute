@@ -734,7 +734,7 @@ func TestHandleSetConfig(t *testing.T) {
 	host := NewHostServer(context.Background(), &http.Client{Transport: mockTransport})
 
 	configReq := types.ConfigRequest{
-		Config: configBytes,
+		Config: configBytes, //nolint:staticcheck // legacy request
 	}
 	reqBytes := util.MustMarshal(t, configReq)
 
