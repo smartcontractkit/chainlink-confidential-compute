@@ -39,8 +39,8 @@ on:
 # us-east-2 stage account needs for the enclave-workflows-secondary roll.
 env:
   TAGS: >-
-    ${{ inputs.tags || 'enclave-workflows-sha- 55117be
-    host-sha- 55117be on-chain-config-tracker-sha- 55117be' }}
+    ${{ inputs.tags || 'enclave-workflows-sha-55117be
+    host-sha-55117be on-chain-config-tracker-sha-55117be' }}
   SOURCE_ACCOUNT: ${{ inputs.source_account || '816722353863' }}
   SOURCE_REGION: ${{ inputs.source_region || 'us-west-2' }}
   ECR_REPOSITORY: ${{ inputs.repository || 'containers/enclave' }}
