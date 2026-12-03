@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 )
 
 func TestNewConfigTracker(t *testing.T) {
@@ -29,10 +31,10 @@ func TestNewConfigTracker(t *testing.T) {
 	masterPublicKey := []byte("test-public-key")
 
 	registryWrapper := &capabilities_registry_wrapper_v2.CapabilitiesRegistry{}
-	tracker := NewConfigTracker(registryWrapper, lggr, donID, hostPort, configPort, refreshInterval, tval, masterPublicKey, false)
+	tracker := NewConfigTracker(registryWrapper, lggr, []uint32{donID}, hostPort, configPort, refreshInterval, tval, masterPublicKey, false)
 
 	assert.NotNil(t, tracker)
-	assert.Equal(t, donID, tracker.donID)
+	assert.Equal(t, []uint32{donID}, tracker.donIDs)
 	assert.Equal(t, hostPort, tracker.hostPort)
 	assert.Equal(t, configPort, tracker.configPort)
 	assert.Equal(t, refreshInterval, tracker.refreshInterval)
@@ -52,6 +54,7 @@ func TestCheckUpdates_Success_NoUpdateNeeded(t *testing.T) {
 		{0x04, 0x05, 0x06}, // Larger ID second
 	}
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: nodeP2PIds,
 		F:          1,
 	}
@@ -102,7 +105,7 @@ func TestCheckUpdates_Success_NoUpdateNeeded(t *testing.T) {
 	configPort := configURL.Port()
 
 	ct := &configTracker{}
-	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, hostPort, configPort)
+	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, hostPort, configPort)
 
 	assert.NoError(t, err)
 	assert.True(t, configSet, "Config should be reported as set when signers already match")
@@ -121,6 +124,7 @@ func TestCheckUpdates_Success_UpdateNeededForF(t *testing.T) {
 		{0x04, 0x05, 0x06}, // Larger ID second
 	}
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: nodeP2PIds,
 		F:          2,
 	}
@@ -173,7 +177,7 @@ func TestCheckUpdates_Success_UpdateNeededForF(t *testing.T) {
 	configPort := configURL.Port()
 
 	ct := &configTracker{}
-	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, hostPort, configPort)
+	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, hostPort, configPort)
 
 	assert.NoError(t, err)
 	assert.True(t, configSet, "Config should be reported as set after a successful update")
@@ -193,6 +197,7 @@ func TestCheckUpdates_Success_UpdateNeeded(t *testing.T) {
 		{0x0a, 0x0b, 0x0c},
 	}
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: nodeP2PIds,
 		F:          1,
 	}
@@ -256,7 +261,7 @@ func TestCheckUpdates_Success_UpdateNeeded(t *testing.T) {
 	configPort := configURL.Port()
 
 	ct := &configTracker{}
-	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, hostPort, configPort)
+	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, hostPort, configPort)
 
 	assert.NoError(t, err)
 	assert.True(t, configSet, "Config should be reported as set after a successful update")
@@ -277,6 +282,7 @@ func TestCheckUpdates_UnconfiguredEnclave_SetsInitialConfig(t *testing.T) {
 		{0x0a, 0x0b, 0x0c},
 	}
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: nodeP2PIds,
 		F:          1,
 	}
@@ -323,7 +329,7 @@ func TestCheckUpdates_UnconfiguredEnclave_SetsInitialConfig(t *testing.T) {
 		initialT:               3,
 		initialMasterPublicKey: []byte("initial-public-key"),
 	}
-	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, hostPort, configPort)
+	configSet, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, hostPort, configPort)
 
 	assert.NoError(t, err)
 	assert.True(t, configSet, "Config should be reported as set after bootstrapping an unconfigured enclave")
@@ -336,6 +342,7 @@ func TestCheckUpdates_ConfigAlreadySet(t *testing.T) {
 	donID := uint32(123)
 	mockRegistry.On("GetDON", mock.Anything, donID).Return(
 		capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+			Name:       "wf",
 			NodeP2PIds: [][32]byte{{0x01}, {0x02}},
 			F:          1,
 		}, nil,
@@ -356,7 +363,7 @@ func TestCheckUpdates_ConfigAlreadySet(t *testing.T) {
 	serverURL, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	ct := &configTracker{initialT: 1, initialMasterPublicKey: []byte("test-public-key")}
-	configSet, err := ct.checkUpdates(context.Background(), createTestLogger(t), mockRegistry, donID, serverURL.Port(), serverURL.Port())
+	configSet, err := ct.checkUpdates(context.Background(), createTestLogger(t), mockRegistry, []uint32{donID}, serverURL.Port(), serverURL.Port())
 
 	require.NoError(t, err)
 	assert.True(t, configSet)
@@ -374,7 +381,7 @@ func TestCheckUpdates_GetDONError(t *testing.T) {
 	)
 
 	ct := &configTracker{}
-	_, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, "8080", "8081")
+	_, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, "8080", "8081")
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to get DON")
@@ -387,16 +394,17 @@ func TestCheckUpdates_DonFZeroError(t *testing.T) {
 	donID := uint32(123)
 
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: [][32]byte{{0x01, 0x02, 0x03}},
 		F:          0,
 	}
 	mockRegistry.On("GetDON", mock.Anything, donID).Return(donInfo, nil)
 
 	ct := &configTracker{}
-	_, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, "8080", "8081")
+	_, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, "8080", "8081")
 
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "DON F value is 0")
+	assert.Contains(t, err.Error(), "F value is 0")
 	mockRegistry.AssertExpectations(t)
 }
 
@@ -406,6 +414,7 @@ func TestCheckUpdates_EnclaveConfigFetchError(t *testing.T) {
 	donID := uint32(123)
 
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: [][32]byte{{0x01, 0x02, 0x03}},
 		F:          1,
 	}
@@ -413,7 +422,7 @@ func TestCheckUpdates_EnclaveConfigFetchError(t *testing.T) {
 
 	// Use invalid port to cause connection error
 	ct := &configTracker{}
-	_, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, "99999", "unused")
+	_, err := ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, "99999", "unused")
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to fetch enclave config")
@@ -426,6 +435,7 @@ func TestCheckUpdates_InvalidJSONResponse(t *testing.T) {
 	donID := uint32(123)
 
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: [][32]byte{{0x01, 0x02, 0x03}},
 		F:          1,
 	}
@@ -444,7 +454,7 @@ func TestCheckUpdates_InvalidJSONResponse(t *testing.T) {
 	hostPort := serverURL.Port()
 
 	ct := &configTracker{}
-	_, err = ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, hostPort, "8999")
+	_, err = ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, hostPort, "8999")
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to unmarshal enclave response")
@@ -458,6 +468,7 @@ func TestCheckUpdates_ConfigUpdateError(t *testing.T) {
 
 	nodeP2PIds := [][32]byte{{0x07, 0x08, 0x09}}
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: nodeP2PIds,
 		F:          1,
 	}
@@ -495,7 +506,7 @@ func TestCheckUpdates_ConfigUpdateError(t *testing.T) {
 	configPort := configURL.Port()
 
 	ct := &configTracker{}
-	_, err = ct.checkUpdates(context.Background(), lggr, mockRegistry, donID, hostPort, configPort)
+	_, err = ct.checkUpdates(context.Background(), lggr, mockRegistry, []uint32{donID}, hostPort, configPort)
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to update enclave config")
@@ -508,6 +519,7 @@ func TestConfigTracker_StartStop(t *testing.T) {
 
 	// Mock successful DON fetch for the initial check
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: [][32]byte{{0x01, 0x02, 0x03}},
 		F:          1,
 	}
@@ -536,7 +548,7 @@ func TestConfigTracker_StartStop(t *testing.T) {
 	tval := uint32(1)
 	masterPublicKey := []byte("test-public-key")
 
-	tracker := NewConfigTracker(mockRegistry, lggr, 123, hostPort, "8999", time.Hour, tval, masterPublicKey, false)
+	tracker := NewConfigTracker(mockRegistry, lggr, []uint32{123}, hostPort, "8999", time.Hour, tval, masterPublicKey, false)
 
 	// Test that we can create the tracker and it can perform initial checks
 	assert.NotNil(t, tracker)
@@ -568,6 +580,7 @@ func TestConfigTracker_ContinuesPollingAfterConfigSet(t *testing.T) {
 
 	// Mock DON data that will cause an update on the first check
 	donInfo := capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		Name:       "wf",
 		NodeP2PIds: [][32]byte{{0x01, 0x02, 0x03}},
 		F:          1,
 	}
@@ -621,7 +634,7 @@ func TestConfigTracker_ContinuesPollingAfterConfigSet(t *testing.T) {
 	tval := uint32(1)
 	masterPublicKey := []byte("test-public-key")
 
-	tracker := NewConfigTracker(mockRegistry, lggr, 123, hostPort, configPort, refreshInterval, tval, masterPublicKey, false)
+	tracker := NewConfigTracker(mockRegistry, lggr, []uint32{123}, hostPort, configPort, refreshInterval, tval, masterPublicKey, false)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -662,4 +675,131 @@ func createTestLogger(t *testing.T) logger.Logger {
 	lggr, err := logger.New()
 	require.NoError(t, err)
 	return lggr
+}
+
+// fakeEnclave serves /publicKeys?don=<name> from configs (503 when missing) and
+// records POST /config requests.
+type fakeEnclave struct {
+	mu         sync.Mutex
+	configs    map[string]types.EnclaveConfig
+	postStatus int
+	queried    []string
+	posts      []types.ConfigRequest
+}
+
+func (f *fakeEnclave) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r.URL.Path {
+	case types.PublicKeyPath:
+		don := r.URL.Query().Get("don")
+		f.queried = append(f.queried, don)
+		cfg, ok := f.configs[don]
+		if !ok {
+			http.Error(w, "enclave config not set", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(types.PublicKeyResponse{Config: cfg})
+	case types.SetConfigPath:
+		var req types.ConfigRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.posts = append(f.posts, req)
+		w.WriteHeader(f.postStatus)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (f *fakeEnclave) port(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	return u.Port()
+}
+
+var (
+	shard0DON = capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{Name: "wf", F: 1, NodeP2PIds: [][32]byte{{0x02}, {0x01}}}
+	shard1DON = capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{Name: "wf_shard-1", F: 1, NodeP2PIds: [][32]byte{{0x04}, {0x03}}}
+)
+
+func registryWith(dons map[uint32]capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo) *MockCapabilitiesRegistry {
+	reg := &MockCapabilitiesRegistry{}
+	for id, don := range dons {
+		reg.On("GetDON", mock.Anything, id).Return(don, nil)
+	}
+	return reg
+}
+
+func enclaveConfigOf(don capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo) types.EnclaveConfig {
+	return types.EnclaveConfig{
+		Signers:         sortedSigners([][]byte{don.NodeP2PIds[0][:], don.NodeP2PIds[1][:]}),
+		MasterPublicKey: []byte("mpk"),
+		T:               2,
+		F:               uint32(don.F),
+	}
+}
+
+func TestCheckUpdates_MultiDON_SetsAllConfigs(t *testing.T) {
+	enclave := &fakeEnclave{postStatus: http.StatusOK}
+	port := enclave.port(t)
+	ct := &configTracker{initialT: 2, initialMasterPublicKey: []byte("mpk")}
+	// Shard 1 listed first: the legacy config must still be shard 0's.
+	configSet, err := ct.checkUpdates(context.Background(), logger.Test(t), registryWith(map[uint32]capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{1: shard0DON, 2: shard1DON}), []uint32{2, 1}, port, port)
+	require.NoError(t, err)
+	assert.True(t, configSet)
+
+	assert.Equal(t, []string{"wf_shard-1", "wf"}, enclave.queried)
+	require.Len(t, enclave.posts, 1)
+	post := enclave.posts[0]
+	assert.Equal(t, map[string]types.EnclaveConfig{"wf": enclaveConfigOf(shard0DON), "wf_shard-1": enclaveConfigOf(shard1DON)}, post.Configs)
+	var legacy types.EnclaveConfig
+	require.NoError(t, json.Unmarshal(post.Config, &legacy)) //nolint:staticcheck // legacy field
+	assert.Equal(t, enclaveConfigOf(shard0DON), legacy)
+}
+
+func TestCheckUpdates_MultiDON_NoUpdateWhenAllMatch(t *testing.T) {
+	enclave := &fakeEnclave{configs: map[string]types.EnclaveConfig{"wf": enclaveConfigOf(shard0DON), "wf_shard-1": enclaveConfigOf(shard1DON)}}
+	port := enclave.port(t)
+	configSet, err := (&configTracker{}).checkUpdates(context.Background(), logger.Test(t), registryWith(map[uint32]capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{1: shard0DON, 2: shard1DON}), []uint32{1, 2}, port, port)
+	require.NoError(t, err)
+	assert.True(t, configSet)
+	assert.Empty(t, enclave.posts)
+}
+
+func TestCheckUpdates_MultiDON_AlreadySetWithMissingDON(t *testing.T) {
+	// The enclave was configured before shard 1 was added to DON_IDS.
+	enclave := &fakeEnclave{configs: map[string]types.EnclaveConfig{"wf": enclaveConfigOf(shard0DON)}, postStatus: http.StatusConflict}
+	port := enclave.port(t)
+	lggr, logs := logger.TestObserved(t, zapcore.ErrorLevel)
+	configSet, err := (&configTracker{}).checkUpdates(context.Background(), lggr, registryWith(map[uint32]capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{1: shard0DON, 2: shard1DON}), []uint32{1, 2}, port, port)
+	require.NoError(t, err)
+	assert.True(t, configSet)
+
+	require.Len(t, enclave.posts, 1)
+	assert.Len(t, enclave.posts[0].Configs, 2, "the POST carries every DON")
+	assert.Equal(t, 1, logs.FilterMessageSnippet(`no config for DON "wf_shard-1"`).Len(), "a DON added after the enclave was configured is logged")
+}
+
+func TestCheckUpdates_MultiDON_InvalidDONs(t *testing.T) {
+	enclave := &fakeEnclave{}
+	port := enclave.port(t)
+	for name, dons := range map[string]map[uint32]capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo{
+		"duplicate name": {1: shard0DON, 2: shard0DON},
+		"no name":        {1: shard0DON, 2: {F: 1, NodeP2PIds: shard1DON.NodeP2PIds}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := (&configTracker{}).checkUpdates(context.Background(), logger.Test(t), registryWith(dons), []uint32{1, 2}, port, port)
+			require.Error(t, err)
+		})
+	}
+	assert.Empty(t, enclave.posts)
+}
+
+func TestLegacyDON(t *testing.T) {
+	a, b, c := donState{name: "wf_shard-1"}, donState{name: "wf"}, donState{name: "other"}
+	assert.Equal(t, "wf", legacyDON([]donState{a, b}).name, "the single shard-0 DON")
+	assert.Equal(t, "wf_shard-1", legacyDON([]donState{a}).name, "only DON")
+	assert.Equal(t, "wf", legacyDON([]donState{b, c}).name, "several shard-0 DONs: the first")
 }

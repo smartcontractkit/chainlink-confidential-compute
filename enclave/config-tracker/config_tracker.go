@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -25,12 +26,13 @@ type CapabilitiesRegistry interface {
 	GetDON(opts *bind.CallOpts, donId uint32) (capabilities_registry_wrapper_v2.CapabilitiesRegistryDONInfo, error)
 }
 
-// the `configTracker` checks for updates on the assigned DON's membership in the on-chain `CapabilitiesRegistry` contract.
-// If membership has changed, it updates the enclave's configuration with the newest membership.
+// the `configTracker` checks for updates on the assigned DONs' membership in the on-chain `CapabilitiesRegistry` contract.
+// When the enclave has no config, it sets the config of every DON at once; the enclave accepts that only once,
+// and later membership changes are applied by node votes.
 type configTracker struct {
 	capabilitiesRegistry   CapabilitiesRegistry
 	logger                 logger.Logger
-	donID                  uint32
+	donIDs                 []uint32
 	hostPort               string
 	configPort             string
 	refreshInterval        time.Duration
@@ -42,7 +44,7 @@ type configTracker struct {
 func NewConfigTracker(
 	capabilitiesRegistry CapabilitiesRegistry,
 	logger logger.Logger,
-	donID uint32,
+	donIDs []uint32,
 	hostPort, configPort string,
 	refreshInterval time.Duration,
 	initialT uint32,
@@ -52,7 +54,7 @@ func NewConfigTracker(
 	return &configTracker{
 		capabilitiesRegistry:   capabilitiesRegistry,
 		logger:                 logger,
-		donID:                  donID,
+		donIDs:                 donIDs,
 		hostPort:               hostPort,
 		configPort:             configPort,
 		refreshInterval:        refreshInterval,
@@ -66,7 +68,7 @@ func (ct *configTracker) Start(ctx context.Context) {
 	ct.logger.Info("Starting periodic checks for DON configuration updates...")
 	for {
 		checkCtx, cancel := context.WithTimeout(ctx, reconcileTimeout)
-		_, err := ct.checkUpdates(checkCtx, ct.logger, ct.capabilitiesRegistry, ct.donID, ct.hostPort, ct.configPort)
+		_, err := ct.checkUpdates(checkCtx, ct.logger, ct.capabilitiesRegistry, ct.donIDs, ct.hostPort, ct.configPort)
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -85,132 +87,212 @@ func (ct *configTracker) Start(ctx context.Context) {
 	}
 }
 
-// checkUpdates compares the DON membership with the enclave config. It returns
-// true when the enclave is configured, including when another writer wins the
-// initial configuration race.
-func (ct *configTracker) checkUpdates(ctx context.Context, lggr logger.Logger, reg CapabilitiesRegistry, donID uint32, hostPort, configPort string) (bool, error) {
-	lggr.Infof("Fetching DON with ID: %d", donID)
-	don, err := reg.GetDON(&bind.CallOpts{Context: ctx}, donID)
-	if err != nil {
-		return false, fmt.Errorf("failed to get DON: %w", err)
-	}
-	lggr.Infof("DON fetched successfully. NodeP2PIds count: %d", len(don.NodeP2PIds))
-	for i, nodeId := range don.NodeP2PIds {
-		lggr.Infof("DON Node %d: %x", i, nodeId)
-	}
-
-	if don.F == 0 {
-		return false, fmt.Errorf("DON F value is 0, which indicates a misconfigured DON - skipping update")
-	}
-
-	lggr.Infof("Fetching enclave config from: %s", localhostPrefix+":"+hostPort+"/publicKeys")
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, localhostPrefix+":"+hostPort+"/publicKeys", nil)
-	if err != nil {
-		return false, fmt.Errorf("failed to create enclave config request: %w", err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("failed to fetch enclave config: %w", err)
-	}
-	defer util.SafeClose(resp)
-	var out types.PublicKeyResponse
-	switch resp.StatusCode {
-	case http.StatusOK:
-		body, err := io.ReadAll(io.LimitReader(resp.Body, types.MaxEnclaveResponseBodyBytes+1))
-		if err != nil {
-			return false, fmt.Errorf("failed to read response body: %w", err)
-		}
-		if int64(len(body)) > types.MaxEnclaveResponseBodyBytes {
-			return false, fmt.Errorf("enclave config response body exceeds limit %d bytes", types.MaxEnclaveResponseBodyBytes)
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return false, fmt.Errorf("failed to unmarshal enclave response (status %d, body: %s): %w", resp.StatusCode, string(body), err)
-		}
-	case http.StatusServiceUnavailable:
-		// The enclave serves 503 on /publicKeys until it has a config. Leave the
-		// current config empty so the comparison below sets the initial config.
-		lggr.Info("Enclave has no config yet (503); proceeding to set the initial config")
-	default:
-		return false, fmt.Errorf("enclave config endpoint returned non-200 status: %d", resp.StatusCode)
-	}
-	lggr.Infof("Current enclave config - Signers count: %d, PublicKey: %s, T: %d, F: %d",
-		len(out.Config.Signers), out.Config.MasterPublicKey, out.Config.T, out.Config.F)
-	for i, signer := range out.Config.Signers {
-		lggr.Infof("Current Signer %d: %x", i, signer)
-	}
-
-	lggr.Info("Comparing enclave config signers with DON node IDs...")
-	donNodeIds := make([][]byte, len(don.NodeP2PIds))
-	for i, nodeId := range don.NodeP2PIds {
-		donNodeIds[i] = nodeId[:]
-	}
-	sort.Slice(donNodeIds, func(i, j int) bool {
-		return bytes.Compare(donNodeIds[i], donNodeIds[j]) < 0
-	})
-	sort.Slice(out.Config.Signers, func(i, j int) bool {
-		return bytes.Compare(out.Config.Signers[i], out.Config.Signers[j]) < 0
-	})
-
-	// Currently, we trigger an update on a change to the signers or f value of our DON.
-	signersMatch := slices.EqualFunc(out.Config.Signers, donNodeIds, func(a, b []byte) bool {
-		return bytes.Equal(a, b)
-	})
-	requiredF := uint32(don.F)
-	fMatch := out.Config.F == requiredF
-
-	// Validate the DON membership can reach the configured quorum. The host
-	// enforces the threshold; here we surface a misconfiguration early. With
-	// --require-bft-quorum the batch quorum is 2f+1, otherwise f+1.
-	requiredSignatures := requiredF + 1
-	if ct.requireBFTQuorum {
-		requiredSignatures = 2*requiredF + 1
-	}
-	lggr.Infof("Quorum mode: requireBFTQuorum=%t, F=%d, requiredSignatures=%d, signers=%d",
-		ct.requireBFTQuorum, requiredF, requiredSignatures, len(donNodeIds))
-	if uint32(len(donNodeIds)) < requiredSignatures {
-		lggr.Errorf("DON has %d signers but the configured quorum needs %d; requests will time out until membership grows",
-			len(donNodeIds), requiredSignatures)
-	}
-
-	if !signersMatch || !fMatch {
-		t := out.Config.T
-		if t == 0 {
-			t = ct.initialT
-		}
-		masterPublicKey := out.Config.MasterPublicKey
-		if len(masterPublicKey) == 0 {
-			masterPublicKey = ct.initialMasterPublicKey
-		}
-		config := types.EnclaveConfig{
-			Signers:         donNodeIds,
-			MasterPublicKey: masterPublicKey,
-			T:               t,
-			F:               requiredF,
-		}
-		alreadySet, err := postConfig(ctx, client, configPort, config)
-		if err != nil {
-			return false, fmt.Errorf("failed to update enclave config: %w", err)
-		}
-		if alreadySet {
-			lggr.Info("Enclave config is already set; no update applied")
-			return true, nil
-		}
-		lggr.Info("Successfully updated enclave config.")
-	} else {
-		lggr.Info("Signers match DON node IDs, no update needed.")
-	}
-
-	return true, nil
+// donState is a DON's on-chain membership and the enclave's config for it.
+type donState struct {
+	id      uint32
+	name    string   // CapReg DON name, e.g. "workflow_1_zone-a_shard-1"
+	signers [][]byte // sorted node P2P IDs
+	f       uint32
+	current types.EnclaveConfig
+	missing bool // the enclave has no config for this DON (503)
 }
 
-func postConfig(ctx context.Context, client *http.Client, configPort string, config types.EnclaveConfig) (bool, error) {
-	configBytes, err := json.Marshal(config)
+func (d donState) matches() bool {
+	return d.current.F == d.f && slices.EqualFunc(sortedSigners(d.current.Signers), d.signers, bytes.Equal)
+}
+
+// checkUpdates compares every DON's membership with the enclave's config for it,
+// and sets the configs of all DONs when any differs. It returns true when the
+// enclave is configured, including when another writer wins the initial
+// configuration race.
+func (ct *configTracker) checkUpdates(ctx context.Context, lggr logger.Logger, reg CapabilitiesRegistry, donIDs []uint32, hostPort, configPort string) (bool, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	dons := make([]donState, 0, len(donIDs))
+	donIDByName := make(map[string]uint32, len(donIDs))
+	for _, donID := range donIDs {
+		d, err := readDON(ctx, lggr, reg, donID)
+		if err != nil {
+			return false, err
+		}
+		if other, ok := donIDByName[d.name]; ok {
+			return false, fmt.Errorf("DONs %d and %d have the same name %q", other, donID, d.name)
+		}
+		donIDByName[d.name] = donID
+		d.current, d.missing, err = fetchEnclaveConfig(ctx, lggr, client, hostPort, d.name)
+		if err != nil {
+			return false, fmt.Errorf("DON %q: %w", d.name, err)
+		}
+		dons = append(dons, d)
+	}
+
+	allMatch := true
+	for _, d := range dons {
+		ct.checkQuorum(lggr, d)
+		if d.matches() {
+			lggr.Infof("DON %q: signers and F match the enclave config", d.name)
+			continue
+		}
+		allMatch = false
+		lggr.Infof("DON %q: enclave config differs (missing=%t, enclave signers=%d F=%d, DON signers=%d F=%d)",
+			d.name, d.missing, len(d.current.Signers), d.current.F, len(d.signers), d.f)
+	}
+	if allMatch {
+		return true, nil
+	}
+
+	req := types.ConfigRequest{Configs: make(map[string]types.EnclaveConfig, len(dons))}
+	for _, d := range dons {
+		req.Configs[d.name] = ct.desiredConfig(d)
+	}
+	// An enclave without per-DON configs sets only the legacy config: shard 0's,
+	// which is what it serves today.
+	legacy, err := json.Marshal(req.Configs[legacyDON(dons).name])
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal enclave config: %w", err)
 	}
-	// TODO(PRIV-791): support multi-DON config in config-tracker
-	payload, err := json.Marshal(types.ConfigRequest{Config: configBytes}) //nolint:staticcheck // replaced by Configs in the per-DON tracker
+	req.Config = legacy //nolint:staticcheck // read by enclaves without per-DON configs
+
+	alreadySet, err := postConfig(ctx, client, configPort, req)
+	if err != nil {
+		return false, fmt.Errorf("failed to update enclave config: %w", err)
+	}
+	if alreadySet {
+		// The enclave accepts configs once; membership changes are applied by node votes.
+		// A DON without any config was added after the enclave was configured.
+		for _, d := range dons {
+			if d.missing {
+				lggr.Errorf("Enclave has no config for DON %q (ID %d); DONs added after the enclave was configured need an enclave restart", d.name, d.id)
+			}
+		}
+		lggr.Info("Enclave config is already set; no update applied")
+		return true, nil
+	}
+	lggr.Infof("Successfully set enclave configs for DONs %v", slices.Sorted(maps.Keys(req.Configs)))
+	return true, nil
+}
+
+func readDON(ctx context.Context, lggr logger.Logger, reg CapabilitiesRegistry, donID uint32) (donState, error) {
+	lggr.Infof("Fetching DON with ID: %d", donID)
+	don, err := reg.GetDON(&bind.CallOpts{Context: ctx}, donID)
+	if err != nil {
+		return donState{}, fmt.Errorf("failed to get DON %d: %w", donID, err)
+	}
+	lggr.Infof("DON %d (%q) fetched successfully. NodeP2PIds count: %d", donID, don.Name, len(don.NodeP2PIds))
+	for i, nodeID := range don.NodeP2PIds {
+		lggr.Infof("DON %q Node %d: %x", don.Name, i, nodeID)
+	}
+	if don.Name == "" {
+		return donState{}, fmt.Errorf("DON %d has no name", donID)
+	}
+	if don.F == 0 {
+		return donState{}, fmt.Errorf("DON %q F value is 0, which indicates a misconfigured DON - skipping update", don.Name)
+	}
+	signers := make([][]byte, len(don.NodeP2PIds))
+	for i, nodeID := range don.NodeP2PIds {
+		signers[i] = nodeID[:]
+	}
+	return donState{id: donID, name: don.Name, signers: sortedSigners(signers), f: uint32(don.F)}, nil
+}
+
+// fetchEnclaveConfig returns the enclave's config for DON donName; missing is
+// true when the enclave has none (503).
+func fetchEnclaveConfig(ctx context.Context, lggr logger.Logger, client *http.Client, hostPort, donName string) (cfg types.EnclaveConfig, missing bool, err error) {
+	endpoint := localhostPrefix + ":" + hostPort + types.PublicKeyPath + "?" + url.Values{"don": {donName}}.Encode()
+	lggr.Infof("Fetching enclave config from: %s", endpoint)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return cfg, false, fmt.Errorf("failed to create enclave config request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return cfg, false, fmt.Errorf("failed to fetch enclave config: %w", err)
+	}
+	defer util.SafeClose(resp)
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusServiceUnavailable:
+		// The enclave serves 503 on /publicKeys until it has a config for the DON.
+		lggr.Infof("Enclave has no config for DON %q (503)", donName)
+		return cfg, true, nil
+	default:
+		return cfg, false, fmt.Errorf("enclave config endpoint returned non-200 status: %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, types.MaxEnclaveResponseBodyBytes+1))
+	if err != nil {
+		return cfg, false, fmt.Errorf("failed to read response body: %w", err)
+	}
+	if int64(len(body)) > types.MaxEnclaveResponseBodyBytes {
+		return cfg, false, fmt.Errorf("enclave config response body exceeds limit %d bytes", types.MaxEnclaveResponseBodyBytes)
+	}
+	var out types.PublicKeyResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return cfg, false, fmt.Errorf("failed to unmarshal enclave response (status %d, body: %s): %w", resp.StatusCode, string(body), err)
+	}
+	lggr.Infof("Current enclave config for DON %q - Signers count: %d, PublicKey: %s, T: %d, F: %d",
+		donName, len(out.Config.Signers), out.Config.MasterPublicKey, out.Config.T, out.Config.F)
+	for i, signer := range out.Config.Signers {
+		lggr.Infof("Current Signer %d: %x", i, signer)
+	}
+	return out.Config, false, nil
+}
+
+// checkQuorum validates the DON membership can reach the configured quorum. The
+// host enforces the threshold; here we surface a misconfiguration early. With
+// --require-bft-quorum the batch quorum is 2f+1, otherwise f+1.
+func (ct *configTracker) checkQuorum(lggr logger.Logger, d donState) {
+	requiredSignatures := d.f + 1
+	if ct.requireBFTQuorum {
+		requiredSignatures = 2*d.f + 1
+	}
+	lggr.Infof("DON %q quorum mode: requireBFTQuorum=%t, F=%d, requiredSignatures=%d, signers=%d",
+		d.name, ct.requireBFTQuorum, d.f, requiredSignatures, len(d.signers))
+	if uint32(len(d.signers)) < requiredSignatures {
+		lggr.Errorf("DON %q has %d signers but the configured quorum needs %d; requests will time out until membership grows",
+			d.name, len(d.signers), requiredSignatures)
+	}
+}
+
+// desiredConfig is the DON's membership, keeping the enclave's T and master
+// public key when it has them.
+func (ct *configTracker) desiredConfig(d donState) types.EnclaveConfig {
+	t := d.current.T
+	if t == 0 {
+		t = ct.initialT
+	}
+	masterPublicKey := d.current.MasterPublicKey
+	if len(masterPublicKey) == 0 {
+		masterPublicKey = ct.initialMasterPublicKey
+	}
+	return types.EnclaveConfig{
+		Signers:         d.signers,
+		MasterPublicKey: masterPublicKey,
+		T:               t,
+		F:               d.f,
+	}
+}
+
+// legacyDON returns the shard-0 DON, or the first DON if there is no single one.
+func legacyDON(dons []donState) donState {
+	var shard0 []donState
+	for _, d := range dons {
+		if _, shard := types.ParseCapRegDONName(d.name); shard == 0 {
+			shard0 = append(shard0, d)
+		}
+	}
+	if len(shard0) == 1 {
+		return shard0[0]
+	}
+	return dons[0]
+}
+
+func sortedSigners(signers [][]byte) [][]byte {
+	out := slices.Clone(signers)
+	slices.SortFunc(out, bytes.Compare)
+	return out
+}
+
+func postConfig(ctx context.Context, client *http.Client, configPort string, configReq types.ConfigRequest) (bool, error) {
+	payload, err := json.Marshal(configReq)
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal config request: %w", err)
 	}
