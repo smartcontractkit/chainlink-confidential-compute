@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -54,7 +55,8 @@ func TestHandleCrashReport_LogsTheReport(t *testing.T) {
 	assert.Equal(t, "killed", fields["signal"])
 	assert.Equal(t, "signal: killed", fields["status"])
 	assert.EqualValues(t, uint64(10<<30), fields["peakRSSBytes"])
-	assert.NotContains(t, fields, "stderrTail", "stderr must not cross the trust boundary")
+	assert.EqualValues(t, 0, fields["crashOutputBytes"])
+	assert.Empty(t, logs.FilterMessage("enclave crash output").All(), "a report without crash output logs none")
 
 	// The supervisor is holding the enclave VM open until this arrives.
 	select {
@@ -63,6 +65,85 @@ func TestHandleCrashReport_LogsTheReport(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("crash report was never acknowledged")
 	}
+}
+
+// Crash output is logged in numbered parts that reassemble to the original, and
+// the acknowledgement only follows once all of them are written.
+func TestHandleCrashReport_LogsCrashOutputInParts(t *testing.T) {
+	t.Parallel()
+
+	lggr, logs := logger.TestObserved(t, zapcore.ErrorLevel)
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+
+	var dump strings.Builder
+	dump.WriteString("fatal error: concurrent map writes\n\n")
+	for i := range 400 {
+		fmt.Fprintf(&dump, "goroutine %d [running]:\nmain.work(0xc000012345)\n\t/app/main.go:12 +0x1d\n\n", i)
+	}
+	report := types.CrashReport{
+		App:                     "enclave-app",
+		ExitCode:                2,
+		Status:                  "exit status 2",
+		CrashOutput:             dump.String(),
+		CrashOutputOmittedBytes: 7,
+		StderrContext:           `{"level":"info","msg":"last line"}` + "\n",
+	}
+	ack := make(chan string, 1)
+	go func() {
+		_ = json.NewEncoder(client).Encode(report)
+		buf := make([]byte, len(types.CrashReportAck))
+		if _, err := io.ReadFull(client, buf); err != nil {
+			ack <- ""
+			return
+		}
+		ack <- string(buf)
+	}()
+
+	handleCrashReport(server, lggr, nil)
+
+	exited := logs.FilterMessage("enclave application exited").All()
+	require.Len(t, exited, 1)
+	assert.EqualValues(t, len(report.CrashOutput), exited[0].ContextMap()["crashOutputBytes"])
+	assert.EqualValues(t, 7, exited[0].ContextMap()["crashOutputOmittedBytes"])
+	assert.EqualValues(t, len(report.StderrContext), exited[0].ContextMap()["stderrContextBytes"])
+
+	sections := map[string]*strings.Builder{}
+	nextPart := map[string]int64{}
+	for _, entry := range logs.FilterMessage("enclave crash output").All() {
+		fields := entry.ContextMap()
+		section := fields["section"].(string)
+		text := fields["text"].(string)
+		nextPart[section]++
+		assert.EqualValues(t, nextPart[section], fields["part"], "parts are logged in order")
+		assert.Equal(t, "enclave-app", fields["app"])
+		assert.LessOrEqual(t, len(text), crashLogChunkBytes)
+		if _, ok := sections[section]; !ok {
+			sections[section] = &strings.Builder{}
+		}
+		sections[section].WriteString(text)
+	}
+	require.Contains(t, sections, "crashOutput")
+	require.Contains(t, sections, "stderrContext")
+	assert.Equal(t, report.CrashOutput, sections["crashOutput"].String())
+	assert.Equal(t, report.StderrContext, sections["stderrContext"].String())
+	assert.Greater(t, nextPart["crashOutput"], int64(1), "the dump should not fit one part")
+
+	select {
+	case got := <-ack:
+		assert.Equal(t, types.CrashReportAck, got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("crash report was never acknowledged")
+	}
+}
+
+func TestChunkText(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, chunkText("", 8))
+	assert.Equal(t, []string{"short"}, chunkText("short", 8))
+	// Breaks after a newline where one is in reach, mid-line otherwise.
+	assert.Equal(t, []string{"ab\n", "cdefghij", "kl\nm"}, chunkText("ab\ncdefghijkl\nm", 8))
 }
 
 func TestHandleCrashReport_MalformedPayload(t *testing.T) {

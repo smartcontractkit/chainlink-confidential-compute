@@ -823,6 +823,8 @@ func TestEnclaveSupervisorReportsCrashE2E(t *testing.T) {
 		// means the enclave is expected to survive the fault.
 		wantStatus string
 		wantSignal string
+		// wantCrashOutput is the runtime's fatal line the host should log.
+		wantCrashOutput string
 	}{
 		"deliberate exit": {
 			fault:      faultapp.FaultExit,
@@ -838,13 +840,15 @@ func TestEnclaveSupervisorReportsCrashE2E(t *testing.T) {
 			// The shape of a SIGSEGV inside cgo: the Go runtime intercepts the
 			// signal, prints a traceback and exits 2, so no signal reaches the
 			// wait status.
-			fault:      faultapp.FaultRuntimeSignal,
-			wantStatus: "exit status 2",
+			fault:           faultapp.FaultRuntimeSignal,
+			wantStatus:      "exit status 2",
+			wantCrashOutput: "SIGSEGV: segmentation violation",
 		},
 		"panic on a spawned goroutine": {
 			// Invisible to net/http's recover, so it reaches the runtime.
-			fault:      faultapp.FaultGoroutinePanic,
-			wantStatus: "exit status 2",
+			fault:           faultapp.FaultGoroutinePanic,
+			wantStatus:      "exit status 2",
+			wantCrashOutput: "panic: confidential-fault: panic on a spawned goroutine",
 		},
 		"recovered handler panic": {
 			// net/http recovers a panic on the request goroutine and closes just
@@ -900,6 +904,10 @@ func TestEnclaveSupervisorReportsCrashE2E(t *testing.T) {
 			// Recorded by the kernel at termination, so it survives a child that
 			// nothing had a chance to poll.
 			assert.Regexp(t, `"peakRSSBytes":[1-9]`, report)
+
+			if tc.wantCrashOutput != "" {
+				requireCrashOutputLogged(t, logPath, tc.wantCrashOutput)
+			}
 		})
 	}
 }
@@ -930,6 +938,29 @@ func hostServerLogPath(t *testing.T, appName string) string {
 func requireCrashReportLogged(t *testing.T, logPath string) string {
 	t.Helper()
 
+	line, found := waitForHostLogLine(logPath, "enclave application exited")
+	if !found {
+		t.Fatalf("host never logged an enclave crash report (checked %s)", logPath)
+	}
+	t.Logf("crash report: %s", line)
+	return line
+}
+
+// requireCrashOutputLogged polls the host log for a crash output part that
+// carries want.
+func requireCrashOutputLogged(t *testing.T, logPath, want string) {
+	t.Helper()
+
+	line, found := waitForHostLogLine(logPath, "enclave crash output", `"section":"crashOutput"`, want)
+	if !found {
+		t.Fatalf("host never logged crash output containing %q (checked %s)", want, logPath)
+	}
+	t.Logf("crash output: %.400s", line)
+}
+
+// waitForHostLogLine polls the host log for a line containing every one of
+// substrings.
+func waitForHostLogLine(logPath string, substrings ...string) (string, bool) {
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, candidate := range []string{
@@ -940,16 +971,17 @@ func requireCrashReportLogged(t *testing.T, logPath string) string {
 			if err != nil {
 				continue
 			}
+		lines:
 			for _, line := range strings.Split(string(data), "\n") {
-				if strings.Contains(line, "enclave application exited") {
-					t.Logf("crash report: %s", line)
-					return line
+				for _, substring := range substrings {
+					if !strings.Contains(line, substring) {
+						continue lines
+					}
 				}
+				return line, true
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-
-	t.Fatalf("host never logged an enclave crash report (checked %s)", logPath)
-	return ""
+	return "", false
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -16,9 +17,13 @@ const (
 	// cannot occupy the listener.
 	crashReportReadTimeout = 30 * time.Second
 
-	// crashReportMaxBytes caps a single report. The payload is exit status only,
-	// so anything beyond a few hundred bytes is a misbehaving peer.
-	crashReportMaxBytes = 4 << 10
+	// crashReportMaxBytes caps a single report. The supervisor bounds the crash
+	// output it sends to well under this, JSON escaping included.
+	crashReportMaxBytes = 4 << 20
+
+	// crashLogChunkBytes keeps one logged chunk below the 16 KiB a container
+	// runtime writes as a single log line, after JSON escaping.
+	crashLogChunkBytes = 6000
 
 	// crashReportAckTimeout bounds the acknowledgement write. The peer is an
 	// enclave waiting to die, so it will not linger.
@@ -63,8 +68,6 @@ func handleCrashReport(conn net.Conn, lggr logger.Logger, metrics *hostMetrics) 
 		metrics.recordAppExit(report)
 	}
 
-	// Status only: the traceback stays inside the enclave, since the host is
-	// outside its trust boundary. See types.CrashReport.
 	lggr.Errorw("enclave application exited",
 		"app", report.App,
 		"exitCode", report.ExitCode,
@@ -72,7 +75,12 @@ func handleCrashReport(conn net.Conn, lggr logger.Logger, metrics *hostMetrics) 
 		"status", report.Status,
 		"waitError", report.Error,
 		"peakRSSBytes", report.PeakRSSBytes,
+		"crashOutputBytes", len(report.CrashOutput),
+		"crashOutputOmittedBytes", report.CrashOutputOmittedBytes,
+		"stderrContextBytes", len(report.StderrContext),
 	)
+	logCrashText(lggr, report.App, "stderrContext", report.StderrContext)
+	logCrashText(lggr, report.App, "crashOutput", report.CrashOutput)
 
 	// Acknowledged only after logging, never before: the supervisor is holding
 	// the enclave VM open waiting for this, so an ACK is a promise the report
@@ -85,4 +93,40 @@ func handleCrashReport(conn net.Conn, lggr logger.Logger, metrics *hostMetrics) 
 	if _, err := io.WriteString(conn, types.CrashReportAck); err != nil {
 		lggr.Warnw("failed to acknowledge enclave crash report", "error", err)
 	}
+}
+
+// logCrashText logs text as numbered parts, each small enough to stay one log
+// line. Reassemble a section by ordering its parts.
+func logCrashText(lggr logger.Logger, app, section, text string) {
+	chunks := chunkText(text, crashLogChunkBytes)
+	for i, chunk := range chunks {
+		lggr.Errorw("enclave crash output",
+			"app", app,
+			"section", section,
+			"part", i+1,
+			"parts", len(chunks),
+			"text", chunk,
+		)
+	}
+}
+
+// chunkText splits text into pieces of at most size bytes, breaking at line
+// ends where it can.
+func chunkText(text string, size int) []string {
+	var chunks []string
+	for len(text) > 0 {
+		if len(text) <= size {
+			chunks = append(chunks, text)
+			break
+		}
+		cut := strings.LastIndexByte(text[:size], '\n')
+		if cut <= 0 {
+			cut = size
+		} else {
+			cut++
+		}
+		chunks = append(chunks, text[:cut])
+		text = text[cut:]
+	}
+	return chunks
 }

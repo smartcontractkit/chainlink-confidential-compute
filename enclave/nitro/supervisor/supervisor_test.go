@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -83,8 +84,7 @@ func TestBuildCrashReport_WaitFailure(t *testing.T) {
 	assert.Zero(t, report.PeakRSSBytes, "no process state means no rusage")
 }
 
-// The report has to survive a JSON round trip over vsock, and must not regain a
-// stderr field: the host is outside the enclave's trust boundary.
+// The report, crash output included, has to survive a JSON round trip over vsock.
 func TestCrashReport_RoundTripsOverAConnection(t *testing.T) {
 	t.Parallel()
 
@@ -97,6 +97,10 @@ func TestCrashReport_RoundTripsOverAConnection(t *testing.T) {
 		Signal:       "killed",
 		Status:       "signal: killed",
 		PeakRSSBytes: 10 << 30,
+		CrashOutput: "panic: boom\n\ngoroutine 7 [running]:\nmain.work(0xc000012345)\n" +
+			"\t/app/main.go:12 +0x1d\n",
+		CrashOutputOmittedBytes: 42,
+		StderrContext:           `{"level":"info","msg":"last line"}` + "\n",
 	}
 
 	go func() { _ = json.NewEncoder(client).Encode(want) }()
@@ -104,10 +108,6 @@ func TestCrashReport_RoundTripsOverAConnection(t *testing.T) {
 	var got types.CrashReport
 	require.NoError(t, json.NewDecoder(server).Decode(&got))
 	assert.Equal(t, want, got)
-
-	encoded, err := json.Marshal(want)
-	require.NoError(t, err)
-	assert.NotContains(t, string(encoded), "stderr")
 }
 
 // TestSupervise_EndToEnd drives the real supervise loop: it runs a child that
@@ -116,13 +116,17 @@ func TestCrashReport_RoundTripsOverAConnection(t *testing.T) {
 // as the process it forked exits, so the supervisor holding that slot is what
 // buys the window to report at all.
 //
-// Two crash shapes, because they present differently:
+// Crash shapes, because they present differently:
 //   - "fatal": what a cgo SIGSEGV actually looks like. Go's runtime catches the
 //     signal, prints to stderr and exits 2, so the wait status carries no signal.
 //   - "killed": an uncatchable signal, as an OOM kill of the enclave presents.
+//   - "panic": a real unrecovered panic on a spawned goroutine, printed by the
+//     runtime itself.
+//   - "silent": an exit with nothing the runtime would print.
 func TestSupervise_EndToEnd(t *testing.T) {
 	switch os.Getenv(superviseTestChildEnv) {
 	case "fatal":
+		fmt.Fprintln(os.Stderr, `{"level":"info","msg":"about to die"}`)
 		fmt.Fprintln(os.Stderr, "fatal error: unexpected signal during runtime execution")
 		fmt.Fprintln(os.Stderr, "[signal SIGSEGV: segmentation violation]")
 		os.Exit(2)
@@ -130,6 +134,15 @@ func TestSupervise_EndToEnd(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "panic: simulated enclave crash")
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		select {} // unreachable once the signal lands
+	case "panic":
+		parked := make(chan struct{})
+		go superviseTestParkedGoroutine(parked)
+		<-parked
+		go func() { panic("supervise test: goroutine panic") }()
+		select {} // unreachable once the panic lands
+	case "silent":
+		fmt.Fprintln(os.Stderr, `{"level":"error","msg":"giving up"}`)
+		os.Exit(3)
 	}
 
 	for name, tc := range map[string]struct {
@@ -137,17 +150,43 @@ func TestSupervise_EndToEnd(t *testing.T) {
 		wantSignal string
 		wantCode   int
 		wantStatus string
+		// wantOutput must all appear in the crash output, in order.
+		wantOutput  []string
+		wantContext string
 	}{
 		"go runtime fatal": {
 			mode:       "fatal",
 			wantCode:   2,
 			wantStatus: "exit status 2",
+			wantOutput: []string{
+				"fatal error: unexpected signal during runtime execution\n",
+				"[signal SIGSEGV: segmentation violation]\n",
+			},
+			wantContext: `{"level":"info","msg":"about to die"}` + "\n",
 		},
 		"uncatchable signal": {
 			mode:       "killed",
 			wantSignal: syscall.SIGKILL.String(),
 			wantCode:   128 + int(syscall.SIGKILL),
 			wantStatus: "signal: " + syscall.SIGKILL.String(),
+			wantOutput: []string{"panic: simulated enclave crash\n"},
+		},
+		"unrecovered panic": {
+			mode:       "panic",
+			wantCode:   2,
+			wantStatus: "exit status 2",
+			wantOutput: []string{
+				"panic: supervise test: goroutine panic\n",
+				"[running]:\n",
+				// Another goroutine's stack, which only GOTRACEBACK=all prints.
+				"superviseTestParkedGoroutine",
+			},
+		},
+		"exit without fatal output": {
+			mode:        "silent",
+			wantCode:    3,
+			wantStatus:  "exit status 3",
+			wantContext: `{"level":"error","msg":"giving up"}` + "\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -171,11 +210,42 @@ func TestSupervise_EndToEnd(t *testing.T) {
 				assert.Equal(t, tc.wantStatus, report.Status)
 				assert.NotZero(t, report.PeakRSSBytes)
 				assert.Equal(t, report.ExitCode, code, "supervisor should surface the child's status")
+
+				rest := report.CrashOutput
+				for _, want := range tc.wantOutput {
+					_, after, found := strings.Cut(rest, want)
+					require.True(t, found, "crash output should contain %q after what precedes it:\n%s", want, report.CrashOutput)
+					rest = after
+				}
+				if len(tc.wantOutput) == 0 {
+					assert.Empty(t, report.CrashOutput)
+				}
+				assert.Zero(t, report.CrashOutputOmittedBytes)
+				assert.Contains(t, report.StderrContext, tc.wantContext)
 			default:
 				t.Fatal("supervisor produced no crash report")
 			}
 		})
 	}
+}
+
+// superviseTestParkedGoroutine blocks forever, so its frame is in every
+// all-goroutine traceback of the test child.
+//
+//go:noinline
+func superviseTestParkedGoroutine(parked chan<- struct{}) {
+	close(parked)
+	select {}
+}
+
+func TestChildEnv(t *testing.T) {
+	t.Parallel()
+
+	got := childEnv([]string{"PATH=/usr/bin", "GOTRACEBACK=single"})
+	assert.Equal(t, []string{"PATH=/usr/bin", "GOTRACEBACK=single", "RUST_BACKTRACE=1", "RUST_LIB_BACKTRACE=0"}, got)
+
+	got = childEnv([]string{"PATH=/usr/bin"})
+	assert.Equal(t, []string{"PATH=/usr/bin", "GOTRACEBACK=all", "RUST_BACKTRACE=1", "RUST_LIB_BACKTRACE=0"}, got)
 }
 
 // The ACK is the delivery guarantee: the supervisor must not return — and so

@@ -11,6 +11,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -24,6 +26,20 @@ import (
 // unresponsive host cannot hold the enclave VM open after the app has died.
 const crashReportTimeout = 10 * time.Second
 
+// stderrDrainTimeout bounds how long Wait keeps reading the application's
+// stderr after it has exited, in case another process still holds the pipe.
+const stderrDrainTimeout = 5 * time.Second
+
+// crashEnvDefaults make the dying application's own output more complete. They
+// change nothing while it is healthy: the Go runtime prints every goroutine, and
+// a Rust panic prints its backtrace without enabling backtrace capture for
+// ordinary errors. A value already set in the environment wins.
+var crashEnvDefaults = []string{
+	"GOTRACEBACK=all",
+	"RUST_BACKTRACE=1",
+	"RUST_LIB_BACKTRACE=0",
+}
+
 // reportSink delivers the post-mortem. Indirected so tests can exercise the
 // supervise loop without a vsock peer.
 var reportSink = sendCrashReport
@@ -36,14 +52,17 @@ var dialHost = func() (net.Conn, error) {
 }
 
 // supervise runs app as a child process and, once it exits, reports its status
-// to the host. It returns the child's exit code, which the enclave init in turn
-// takes as the VM's.
+// and fatal output to the host. It returns the child's exit code, which the
+// enclave init in turn takes as the VM's.
 func supervise(app string, args []string) int {
 	cmd := exec.Command(app, args...)
 	cmd.Stdout = os.Stdout
-	// Passed straight through, never retained: the traceback stays on the enclave
-	// console and only the exit status crosses to the host. See types.CrashReport.
-	cmd.Stderr = os.Stderr
+	// Still written to the enclave console, and the fatal output is also kept
+	// for the report. See types.CrashReport.
+	capture := newCrashCapture(os.Stderr)
+	cmd.Stderr = capture
+	cmd.Env = childEnv(os.Environ())
+	cmd.WaitDelay = stderrDrainTimeout
 
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "supervisor: cannot start enclave app: %v\n", err)
@@ -63,8 +82,22 @@ func supervise(app string, args []string) int {
 	}
 
 	report := buildCrashReport(filepath.Base(app), cmd.ProcessState, waitErr)
+	report.CrashOutput, report.CrashOutputOmittedBytes, report.StderrContext = capture.result()
 	reportSink(report)
 	return report.ExitCode
+}
+
+// childEnv returns env with each of crashEnvDefaults added unless env already
+// sets that variable.
+func childEnv(env []string) []string {
+	out := slices.Clone(env)
+	for _, def := range crashEnvDefaults {
+		name, _, _ := strings.Cut(def, "=")
+		if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }) {
+			out = append(out, def)
+		}
+	}
+	return out
 }
 
 // forwardSignals relays termination signals to the child, since the supervisor

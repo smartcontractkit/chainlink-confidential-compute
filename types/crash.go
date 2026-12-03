@@ -9,11 +9,10 @@ const CrashReportAck = "ack\n"
 // CrashReport is the post-mortem the enclave supervisor sends to the host when
 // the enclave application exits.
 //
-// It deliberately carries no stderr. The host sits outside the enclave's trust
-// boundary, and a Go traceback prints raw argument words that can hold pointers
-// into, or fragments of, key material and plaintext. Only the exit status
-// crosses the boundary; the traceback itself stays on the enclave console, where
-// it is reachable in a --debug-mode enclave for reproduction.
+// It carries what the application wrote to stderr as it died: the Go runtime's
+// fatal output (panic value, fatal error, signal, goroutine stacks) and the few
+// stderr lines before it. That text leaves the enclave and lands in host logs,
+// so a build with these fields must never run production workloads.
 //
 // The status narrows the failure class; it does not diagnose a cause, and should
 // not be read as though it did. Died-by-signal, exited-with-a-code and exited
@@ -50,4 +49,14 @@ type CrashReport struct {
 	// PeakRSSBytes is the application's high-water resident set (ru_maxrss),
 	// recorded by the kernel at termination. Zero if it reported none.
 	PeakRSSBytes uint64 `json:"peak_rss_bytes,omitempty"`
+	// CrashOutput is the application's stderr from the first line the Go
+	// runtime prints when it dies (panic, fatal error, signal) to the end. When
+	// it exceeds the supervisor's limit, the start and the end are kept.
+	CrashOutput string `json:"crash_output,omitempty"`
+	// CrashOutputOmittedBytes counts the bytes cut from the middle of
+	// CrashOutput.
+	CrashOutputOmittedBytes int `json:"crash_output_omitted_bytes,omitempty"`
+	// StderrContext is the last stderr written before CrashOutput began, or
+	// before exit when no fatal line was recognised.
+	StderrContext string `json:"stderr_context,omitempty"`
 }
