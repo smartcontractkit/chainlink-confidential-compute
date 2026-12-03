@@ -107,6 +107,7 @@ func runSecretsDispatcherWithConfig(
 
 	return d.GetSecrets(
 		context.Background(),
+		"",
 		"wf-secrets",
 		[32]byte{1},
 		&sdkpb.GetSecretsRequest{Requests: requests},

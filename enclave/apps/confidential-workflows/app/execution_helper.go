@@ -43,6 +43,7 @@ type enclaveExecutionHelper struct {
 	executionID      string
 	orgID            string
 	signedRequests   []types.SignedComputeRequest
+	capRegDONName    string // CapReg name of the workflow DON that signed the execution
 	logger           logger.Logger
 	emitter          types.Emitter
 	remoteDispatcher RemoteDispatcher
@@ -136,7 +137,7 @@ func (h *enclaveExecutionHelper) callCapability(ctx context.Context, req *sdkpb.
 		}
 	}
 	if h.remoteDispatcher != nil {
-		return h.remoteDispatcher.CallCapability(ctx, h.workflowID, h.owner, h.executionID, h.orgID, req)
+		return h.remoteDispatcher.CallCapability(ctx, h.capRegDONName, h.workflowID, h.owner, h.executionID, h.orgID, req)
 	}
 	return errResponse(fmt.Sprintf("failed to call capability %q, remote capability calls are not supported", req.GetId())), nil
 }
@@ -220,7 +221,7 @@ func (h *enclaveExecutionHelper) GetSecrets(ctx context.Context, req *sdkpb.GetS
 	if h.remoteDispatcher == nil {
 		return nil, fmt.Errorf("remote dispatcher is required for secret fetching")
 	}
-	return h.remoteDispatcher.GetSecrets(ctx, h.workflowID, h.requestID, req, h.owner, h.executionID, h.orgID, h.signedRequests)
+	return h.remoteDispatcher.GetSecrets(ctx, h.capRegDONName, h.workflowID, h.requestID, req, h.owner, h.executionID, h.orgID, h.signedRequests)
 }
 
 // secretErrorOrigin classifies a GetSecrets failure as user- or system-caused
