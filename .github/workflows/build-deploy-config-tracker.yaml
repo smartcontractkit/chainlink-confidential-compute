@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
     branches:
       - main
+      - 'release/**'
   push:
     branches:
       - 'release/**'
@@ -92,9 +93,7 @@ jobs:
             region: "us-west-2"
           - account: "816722353863"
             region: "us-west-2"
-          - account: "648030273096"
-            region: "us-west-2"
-          - account: "129896631554"
+          - account: "008732161165"
             region: "us-east-2"
     runs-on: ubuntu-latest
     permissions:

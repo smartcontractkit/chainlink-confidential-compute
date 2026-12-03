@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
     branches:
       - main
+      - 'release/**'
   push:
     branches:
       - 'release/**'
@@ -401,13 +402,7 @@ jobs:
               name: confidential-http
               nitro_prefix: nitro-enclave
               plugin_prefix: enclave
-          - account: "648030273096"
-            region: "us-west-2"
-            app:
-              name: confidential-http
-              nitro_prefix: nitro-enclave
-              plugin_prefix: enclave
-          - account: "129896631554"
+          - account: "008732161165"
             region: "us-east-2"
             app:
               name: confidential-http
@@ -425,13 +420,7 @@ jobs:
               name: confidential-workflows
               nitro_prefix: nitro-workflows
               plugin_prefix: enclave-workflows
-          - account: "648030273096"
-            region: "us-west-2"
-            app:
-              name: confidential-workflows
-              nitro_prefix: nitro-workflows
-              plugin_prefix: enclave-workflows
-          - account: "129896631554"
+          - account: "008732161165"
             region: "us-east-2"
             app:
               name: confidential-workflows
