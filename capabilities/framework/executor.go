@@ -990,6 +990,7 @@ func (e *RealExecutor) initLazily(ctx context.Context) error {
 		RequestTimeoutResolverFn: e.newRequestTimeoutResolver(),
 		PublicKeyRetriesMax:      parsedConfig.PublicKeyRetriesMax,
 		PublicKeyRetriesBackoff:  parsedConfig.PublicKeyRetriesBackoff,
+		DONName:                  localNode.WorkflowDON.Name,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create enclave pool: %w", err)
@@ -1090,6 +1091,7 @@ func (e *RealExecutor) EnsureFreshEnclaves(ctx context.Context) error {
 	}
 
 	sortEnclaveNodes(nodes)
+	e.enclaveClient.SetDONName(localNode.WorkflowDON.Name)
 	if err := e.enclaveClient.UpdateNodes(ctx, nodes); err != nil {
 		e.lggr.Warnw("node update failed, continuing to use old nodes & measurements",
 			"endpoint", "publicKeys",

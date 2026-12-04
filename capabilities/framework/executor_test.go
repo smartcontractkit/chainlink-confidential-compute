@@ -65,6 +65,7 @@ type MockEnclaveClient struct {
 	UpdateNodesFunc   func(ctx context.Context, nodes []enclavetypes.Enclave) error
 	UpdateConfigFunc  func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
 	GetConfigsFunc    func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
+	SetDONNameFunc    func(name string)
 	CloseFunc         func() error
 }
 
@@ -147,6 +148,12 @@ func (m *MockEnclaveClient) GetConfigs(ctx context.Context) ([]enclavetypes.Encl
 }
 
 func (m *MockEnclaveClient) GetCacheStats() map[string]interface{} { return nil }
+
+func (m *MockEnclaveClient) SetDONName(name string) {
+	if m.SetDONNameFunc != nil {
+		m.SetDONNameFunc(name)
+	}
+}
 
 func (m *MockEnclaveClient) Close() error {
 	if m.CloseFunc != nil {
@@ -2194,6 +2201,26 @@ func sortedMembers(members ...p2ptypes.PeerID) [][]byte {
 	}
 	slices.SortFunc(out, bytes.Compare)
 	return out
+}
+
+func TestEnsureFreshEnclaves_SetsDONName(t *testing.T) {
+	var calls []string
+	mc := &MockEnclaveClient{
+		SetDONNameFunc: func(name string) { calls = append(calls, name) },
+		UpdateNodesFunc: func(ctx context.Context, _ []enclavetypes.Enclave) error {
+			calls = append(calls, "UpdateNodes")
+			return nil
+		},
+	}
+	node := nodeWith([]p2ptypes.PeerID{mockPeerID1, mockPeerID2}, 0)
+	node.WorkflowDON.Name = "workflow_1_shard-1"
+	exec, _ := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return node })
+
+	require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+	node.WorkflowDON.Name = "workflow_1_shard-2"
+	require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+
+	assert.Equal(t, []string{"workflow_1_shard-1", "UpdateNodes", "workflow_1_shard-2", "UpdateNodes"}, calls)
 }
 
 func TestEnsureFreshEnclaves_ConfigUpdateProposal(t *testing.T) {

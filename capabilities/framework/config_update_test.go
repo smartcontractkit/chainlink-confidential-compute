@@ -38,6 +38,7 @@ func (s *stubEnclaveClient) GetConfigs(context.Context) ([]types.EnclaveConfig, 
 	return nil, nil
 }
 func (s *stubEnclaveClient) GetCacheStats() map[string]interface{} { return nil }
+func (s *stubEnclaveClient) SetDONName(string)                     {}
 func (s *stubEnclaveClient) Close() error                          { return nil }
 
 func TestBroadcastConfigUpdate_DropsWhenProposalInFlight(t *testing.T) {

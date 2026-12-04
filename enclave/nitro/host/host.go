@@ -187,8 +187,8 @@ func (h *hostServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Request)
 		q.Set("requestID", requestID)
 	}
 	// Forward don so the enclave returns that DON's config.
-	if don := r.URL.Query().Get("don"); don != "" {
-		q.Set("don", don)
+	if don := r.URL.Query().Get(types.DONQueryParam); don != "" {
+		q.Set(types.DONQueryParam, don)
 	}
 	req.URL.RawQuery = q.Encode()
 

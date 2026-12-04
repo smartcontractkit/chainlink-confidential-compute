@@ -87,6 +87,10 @@ type PoolConfig struct {
 	PublicKeyRetriesMax int
 	// PublicKeyRetriesBackoff is the wait between public-key fetch retry attempts.
 	PublicKeyRetriesBackoff time.Duration
+
+	// DONName is the CapReg name of the local workflow DON. When set, public key
+	// fetches ask the enclave for that DON's config.
+	DONName string
 }
 
 type scopedEmitter struct {
@@ -153,6 +157,9 @@ type enclavePool struct {
 	// Public-key fetch retry settings.
 	publicKeyRetriesMax     int
 	publicKeyRetriesBackoff time.Duration
+
+	donName   string
+	donNameMu sync.RWMutex
 }
 
 var _ EnclaveClient = (*enclavePool)(nil)
@@ -197,13 +204,14 @@ func NewPoolWithConfig(
 		requestTimeoutResolverFn: config.RequestTimeoutResolverFn,
 		publicKeyRetriesMax:      config.PublicKeyRetriesMax,
 		publicKeyRetriesBackoff:  config.PublicKeyRetriesBackoff,
+		donName:                  config.DONName,
 	}
 
 	if pool.lggr == nil {
 		pool.lggr = nopLogger{}
 	}
 
-	pool.lggr.Infow("enclave pool created", "nodeCount", len(nodes), "cacheEnabled", config.Cache.EnableCache, "proactiveRefresh", config.Cache.EnableProactiveRefresh, "sessionPersistence", config.Session.EnableSessionPersistence)
+	pool.lggr.Infow("enclave pool created", "nodeCount", len(nodes), "donName", config.DONName, "cacheEnabled", config.Cache.EnableCache, "proactiveRefresh", config.Cache.EnableProactiveRefresh, "sessionPersistence", config.Session.EnableSessionPersistence)
 
 	if config.Cache.EnableCache {
 		pool.publicKeyCache = util.NewCache[cachedPublicKeyData](&config.Cache.DefaultTTL, &config.Cache.CleanupInterval)
@@ -473,6 +481,29 @@ func (c *enclavePool) UpdateConfig(ctx context.Context, update types.UpdateConfi
 	}
 	_ = g.Wait()
 	return errs
+}
+
+// SetDONName changes the DON whose config public key fetches ask for, e.g. after
+// the local node moved to another shard. Cached keys carry the old DON's config,
+// so the cache is flushed on change.
+func (c *enclavePool) SetDONName(name string) {
+	c.donNameMu.Lock()
+	old := c.donName
+	c.donName = name
+	c.donNameMu.Unlock()
+	if old == name {
+		return
+	}
+	c.lggr.Infow("enclave pool DON name changed", "oldDONName", old, "donName", name)
+	if c.publicKeyCache != nil {
+		c.publicKeyCache.Flush()
+	}
+}
+
+func (c *enclavePool) getDONName() string {
+	c.donNameMu.RLock()
+	defer c.donNameMu.RUnlock()
+	return c.donName
 }
 
 // GetConfigs returns each enclave's current config, ordered the same as the pool's
@@ -776,6 +807,9 @@ func (c *enclavePool) getSingleEnclavePublicKey(ctx context.Context, enclave typ
 	params := urlpkg.Values{}
 	if requestID != ([32]byte{}) {
 		params.Set("requestID", hex.EncodeToString(requestID[:]))
+	}
+	if donName := c.getDONName(); donName != "" {
+		params.Set(types.DONQueryParam, donName)
 	}
 	urlWithParams := endpoint + "?" + params.Encode()
 

@@ -37,6 +37,9 @@ const (
 	SettingsPath  = "/settings"
 )
 
+// DONQueryParam selects a DON's config on PublicKeyPath by its CapReg DON name.
+const DONQueryParam = "don"
+
 type EnclaveType string
 
 const (
