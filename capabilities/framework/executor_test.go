@@ -2335,6 +2335,53 @@ func TestEnsureFreshEnclaves_ConfigUpdateProposal(t *testing.T) {
 		assert.Equal(t, 1, updateCalls, "proposal retried after the transient failure")
 	})
 
+	t.Run("votes using the readable enclave configs when some cannot be read", func(t *testing.T) {
+		members := []p2ptypes.PeerID{mockPeerID1, mockPeerID2}
+		var updateCalls int
+		mc := &MockEnclaveClient{
+			GetConfigsFunc: func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error) {
+				return enclaveConfigsWith(sortedMembers(mockPeerID1, mockPeerID2), 0), errors.New("failed to read config from 1/2 enclaves")
+			},
+			UpdateConfigFunc: func(ctx context.Context, _ enclavetypes.UpdateConfigRequest) error { updateCalls++; return nil },
+		}
+		exec, metrics := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return nodeWith(members, 0) })
+
+		members = []p2ptypes.PeerID{mockPeerID1, mockPeerID2, mockPeerID3}
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		assert.Equal(t, 1, updateCalls)
+		AssertCalledNTimes(t, metrics, "config_update_proposed", 1)
+		AssertCalledNTimes(t, metrics, "config_update_proposal_failed", 0)
+	})
+
+	t.Run("advances baseline only once every enclave config is read", func(t *testing.T) {
+		members := []p2ptypes.PeerID{mockPeerID1, mockPeerID2}
+		partial := true
+		var getCalls, updateCalls int
+		mc := &MockEnclaveClient{
+			GetConfigsFunc: func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error) {
+				getCalls++
+				configs := enclaveConfigsWith(sortedMembers(mockPeerID1, mockPeerID2, mockPeerID3), 0)
+				if partial {
+					return configs, errors.New("failed to read config from 1/2 enclaves")
+				}
+				return configs, nil
+			},
+			UpdateConfigFunc: func(ctx context.Context, _ enclavetypes.UpdateConfigRequest) error { updateCalls++; return nil },
+		}
+		exec, _ := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return nodeWith(members, 0) })
+
+		members = []p2ptypes.PeerID{mockPeerID1, mockPeerID2, mockPeerID3}
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		assert.Equal(t, 2, getCalls, "baseline not advanced while an enclave is unread")
+
+		partial = false
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		assert.Equal(t, 3, getCalls, "baseline advanced after a full read")
+		assert.Equal(t, 0, updateCalls)
+	})
+
 	t.Run("fails when enclaves report inconsistent master key", func(t *testing.T) {
 		members := []p2ptypes.PeerID{mockPeerID1, mockPeerID2}
 		var updateCalls int
