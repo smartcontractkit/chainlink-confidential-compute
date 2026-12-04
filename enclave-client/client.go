@@ -15,6 +15,8 @@ type EnclaveClient interface {
 	ExecuteBatch(ctx context.Context, reqs []types.SignedComputeRequest, enclaveIDs [][32]byte) ([]types.ExecuteResponse, error)
 	UpdateNodes(ctx context.Context, nodes []types.Enclave) error
 	UpdateConfig(ctx context.Context, update types.UpdateConfigRequest) error
+	// GetConfigs returns the configs it could read; on a partial failure it also
+	// returns an error naming the failed enclaves.
 	GetConfigs(ctx context.Context) ([]types.EnclaveConfig, error)
 	SetDONName(name string)
 	GetCacheStats() map[string]interface{}

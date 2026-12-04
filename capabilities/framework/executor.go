@@ -437,9 +437,13 @@ type RealExecutor struct {
 	nodeID             string
 	proposalInFlight   atomic.Bool
 	donMu              sync.RWMutex // also guards nodeID, enclaves and vaultDON.CryptographyThreshold, rewritten by the background refresh
-	donMembers         [][]byte
-	donF               uint32
-	enclaves           []types.Enclave
+	// donMembers/donF: membership last confirmed in the enclave configs.
+	donMembers [][]byte
+	donF       uint32
+	// onchainMembers/onchainF: latest membership read from the capability registry.
+	onchainMembers [][]byte
+	onchainF       uint32
+	enclaves       []types.Enclave
 
 	// Background enclave-refresh ticker, started once on init and stopped on Close.
 	refreshCancel context.CancelFunc
@@ -1133,7 +1137,27 @@ func (e *RealExecutor) setDONMembership(members [][]byte, f uint32) {
 	e.donF = f
 }
 
+func (e *RealExecutor) setOnchainMembership(members [][]byte, f uint32) {
+	e.donMu.Lock()
+	defer e.donMu.Unlock()
+	e.onchainMembers = members
+	e.onchainF = f
+}
+
+// getValidationMembership returns the membership enclave configs are validated
+// against: the last confirmed one, or the on-chain one until a config has been
+// confirmed.
+func (e *RealExecutor) getValidationMembership() (members [][]byte, f uint32) {
+	e.donMu.RLock()
+	defer e.donMu.RUnlock()
+	if len(e.donMembers) > 0 {
+		return e.donMembers, e.donF
+	}
+	return e.onchainMembers, e.onchainF
+}
+
 func (e *RealExecutor) proposeConfigUpdateIfMembershipChanged(ctx context.Context, newMembers [][]byte, newF uint32) {
+	e.setOnchainMembership(newMembers, newF)
 	curMembers, curF := e.getDONMembership()
 	// With a recorded baseline, skip the enclave round-trip while membership is unchanged.
 	// An empty baseline means we have not yet reconciled against the enclaves (fresh boot, or a
@@ -1166,12 +1190,17 @@ func (e *RealExecutor) broadcastConfigUpdate(ctx context.Context, newMembers [][
 	defer e.proposalInFlight.Store(false)
 	newMembers = sortedBytesCopy(newMembers)
 
-	enclaveConfigs, err := e.enclaveClient.GetConfigs(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to fetch current enclave config: %w", err)
-	}
+	// readErr names the enclaves that could not be read; the rest are compared
+	// and voted on anyway.
+	enclaveConfigs, readErr := e.enclaveClient.GetConfigs(ctx)
 	if len(enclaveConfigs) == 0 {
-		return errors.New("no enclave configs available to read current config")
+		if readErr == nil {
+			readErr = errors.New("no enclave configs available to read current config")
+		}
+		return fmt.Errorf("failed to fetch current enclave config: %w", readErr)
+	}
+	if readErr != nil {
+		e.lggr.Warnw("comparing membership against the enclave configs that could be read", "readCount", len(enclaveConfigs), "error", readErr)
 	}
 	var configsMatch bool
 	currentConfig := enclaveConfigs[0]
@@ -1190,6 +1219,11 @@ func (e *RealExecutor) broadcastConfigUpdate(ctx context.Context, newMembers [][
 		configsMatch = true
 	}
 	if configsMatch {
+		if readErr != nil {
+			// Not confirmed until every enclave is read; re-checked on the next refresh.
+			e.lggr.Debugw("enclave configs that could be read match new membership, skipping update")
+			return nil
+		}
 		e.lggr.Debugw("current enclave config already matches new membership, skipping update")
 		e.setDONMembership(newMembers, newF)
 		return nil
@@ -1793,7 +1827,7 @@ func (e *RealExecutor) applyWorkflowDONBindingToVault(ctx context.Context, md *c
 }
 
 func (e *RealExecutor) validateEnclaveSigners(config types.EnclaveConfig) error {
-	members, f := e.getDONMembership()
+	members, f := e.getValidationMembership()
 	if len(members) == 0 {
 		return fmt.Errorf("cannot validate enclave config: DON members not set")
 	}
