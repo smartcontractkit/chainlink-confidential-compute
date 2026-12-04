@@ -83,6 +83,7 @@ func TestGetSecrets_ResharePublicKeyFromResponse(t *testing.T) {
 
 		resp, err := d.GetSecrets(
 			context.Background(),
+			"",
 			"wf-secrets",
 			[32]byte{1},
 			&sdkpb.GetSecretsRequest{Requests: []*sdkpb.SecretRequest{{Id: secretID.Key, Namespace: secretID.Namespace}}},

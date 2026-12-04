@@ -23,8 +23,8 @@ import (
 )
 
 type authRecordingApp struct {
-	auth      types.ExecutionAuth
-	defaultFn func(types.EnclaveConfig)
+	auth     types.ExecutionAuth
+	notified []map[string]types.EnclaveConfig
 }
 
 func (a *authRecordingApp) Execute(_ [32]byte, _ string, _ []byte, _ map[string][]byte, _ types.Emitter, auth types.ExecutionAuth) ([]byte, *types.ExecuteError) {
@@ -32,10 +32,8 @@ func (a *authRecordingApp) Execute(_ [32]byte, _ string, _ []byte, _ map[string]
 	return []byte("ok"), nil
 }
 
-func (a *authRecordingApp) OnConfigUpdate(cfg types.EnclaveConfig) {
-	if a.defaultFn != nil {
-		a.defaultFn(cfg)
-	}
+func (a *authRecordingApp) OnConfigUpdate(configs *types.EnclaveConfigs) {
+	a.notified = append(a.notified, configs.Snapshot())
 }
 
 type multiDONServer struct {
@@ -200,8 +198,6 @@ func TestPublicKeys_PerDON(t *testing.T) {
 func TestUpdateConfig_VoteUpdatesSignersDON(t *testing.T) {
 	t.Parallel()
 	m := newMultiDONServer(t)
-	var notified []types.EnclaveConfig
-	m.app.defaultFn = func(cfg types.EnclaveConfig) { notified = append(notified, cfg) }
 	shard0, shard1 := newDON(t, 2, 1), newDON(t, 2, 1)
 	require.Equal(t, http.StatusOK, m.post(map[string]types.EnclaveConfig{"wf": shard0.config, "wf_shard-1": shard1.config}).Code)
 
@@ -227,7 +223,7 @@ func TestUpdateConfig_VoteUpdatesSignersDON(t *testing.T) {
 	assert.True(t, resp.Applied)
 	assert.Equal(t, "wf_shard-1", resp.DONName)
 	assert.Equal(t, map[string]types.EnclaveConfig{"wf": shard0.config, "wf_shard-1": proposed}, m.configs())
-	assert.Equal(t, shard0.config, notified[len(notified)-1], "the app is notified with the shard-0 config")
+	assert.Equal(t, m.configs(), m.app.notified[len(m.app.notified)-1], "the app is notified with all configs")
 
 	_, stranger, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
