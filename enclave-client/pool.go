@@ -509,8 +509,10 @@ func cloneQueryParams(params urlpkg.Values) urlpkg.Values {
 	return out
 }
 
-// GetConfigs returns each enclave's current config, ordered the same as the pool's
-// node list. Configs are read from /publicKeys and attestation-validated.
+// GetConfigs returns the current config of every enclave it could read, in the
+// pool's node order. Configs are read from /publicKeys and attestation-validated.
+// If some enclaves fail, it returns the configs it read together with an error
+// naming each failed enclave; configs is nil only when none could be read.
 func (c *enclavePool) GetConfigs(ctx context.Context) ([]types.EnclaveConfig, error) {
 	// Per-request timeouts are applied inside getSingleEnclavePublicKey.
 	c.nodesLock.RLock()
@@ -521,30 +523,32 @@ func (c *enclavePool) GetConfigs(ctx context.Context) ([]types.EnclaveConfig, er
 		return nil, errors.New("no enclaves in pool to read config")
 	}
 
-	configs := make([]types.EnclaveConfig, len(nodes))
-	var (
-		errsMu sync.Mutex
-		errs   error
-		g      errgroup.Group
-	)
-
+	results := make([]*types.EnclaveConfig, len(nodes))
+	fetchErrs := make([]error, len(nodes))
+	var g errgroup.Group
 	for i, enclave := range nodes {
 		i, enclave := i, enclave
 		g.Go(func() error {
 			pk, err := c.getSingleEnclavePublicKey(ctx, enclave, [32]byte{})
 			if err != nil {
-				errsMu.Lock()
-				errs = errors.Join(errs, err)
-				errsMu.Unlock()
+				fetchErrs[i] = fmt.Errorf("enclave %x (%s): %w", enclave.EnclaveID, enclave.EnclaveURL, err)
 				return nil
 			}
-			configs[i] = pk.Config
+			results[i] = &pk.Config
 			return nil
 		})
 	}
 	_ = g.Wait()
-	if errs != nil {
-		return nil, errs
+
+	var configs []types.EnclaveConfig
+	for _, cfg := range results {
+		if cfg != nil {
+			configs = append(configs, *cfg)
+		}
+	}
+	if failed := len(nodes) - len(configs); failed > 0 {
+		err := fmt.Errorf("failed to read config from %d/%d enclaves: %w", failed, len(nodes), errors.Join(fetchErrs...))
+		return configs, err
 	}
 	return configs, nil
 }

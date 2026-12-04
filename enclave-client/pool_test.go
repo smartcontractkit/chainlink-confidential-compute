@@ -347,7 +347,7 @@ func TestGetConfigs(t *testing.T) {
 		assert.Equal(t, uint32(1), configs[0].F)
 	})
 
-	t.Run("returns an error when any enclave fetch fails", func(t *testing.T) {
+	t.Run("returns the readable configs and names the failed enclaves", func(t *testing.T) {
 		t.Parallel()
 		serverA := newConfigServer(configA)
 		defer serverA.Close()
@@ -363,6 +363,25 @@ func TestGetConfigs(t *testing.T) {
 
 		configs, err := newPool(t, nodes).GetConfigs(context.Background())
 		require.Error(t, err)
+		assert.Contains(t, err.Error(), "1/2 enclaves")
+		assert.Contains(t, err.Error(), hex.EncodeToString(fixture.EnclaveID2[:]))
+		assert.Contains(t, err.Error(), badServer.URL)
+		assert.NotContains(t, err.Error(), hex.EncodeToString(fixture.EnclaveID1[:]))
+		require.Len(t, configs, 1)
+		assert.Equal(t, configA.Signers, configs[0].Signers)
+	})
+
+	t.Run("returns no configs when every enclave fetch fails", func(t *testing.T) {
+		t.Parallel()
+		badServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer badServer.Close()
+
+		nodes := fixture.createNodes(badServer.URL, 2)
+		configs, err := newPool(t, nodes).GetConfigs(context.Background())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "2/2 enclaves")
 		assert.Nil(t, configs)
 	})
 
