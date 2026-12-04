@@ -16,6 +16,7 @@ type EnclaveClient interface {
 	UpdateNodes(ctx context.Context, nodes []types.Enclave) error
 	UpdateConfig(ctx context.Context, update types.UpdateConfigRequest) error
 	GetConfigs(ctx context.Context) ([]types.EnclaveConfig, error)
+	SetDONName(name string)
 	GetCacheStats() map[string]interface{}
 	Close() error
 }

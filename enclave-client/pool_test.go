@@ -2470,3 +2470,58 @@ func TestGetPublicKeys_RetriesExhaustedReturnsError(t *testing.T) {
 	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
 	require.Error(t, err, "exhausted retries should surface an error")
 }
+
+func TestPublicKeysDONName(t *testing.T) {
+	t.Parallel()
+	fixture := newTestFixture(t)
+	var (
+		mu   sync.Mutex
+		dons []string
+	)
+	var shouldFail atomic.Bool
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		dons = append(dons, r.URL.Query().Get(types.DONQueryParam))
+		mu.Unlock()
+		if shouldFail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		resp := fixture.createPublicKeyResponse(5 * time.Minute)
+		require.NoError(t, json.NewEncoder(w).Encode(&resp))
+	}))
+	defer mockServer.Close()
+
+	pool, err := enclaveclient.NewPoolWithConfig(fixture.createNodes(mockServer.URL, 1), &mockSingleEnclaveSelector{}, nil, enclaveclient.PoolConfig{
+		Cache:                    defaultCacheConfig(),
+		RequestTimeoutResolverFn: defaultRequestTimeoutResolver(),
+		DONName:                  "workflow_1_shard-1",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.NoError(t, err)
+	_, err = pool.GetConfigs(context.Background())
+	require.NoError(t, err)
+
+	// Same name keeps the cache: a failed fetch falls back to it.
+	pool.SetDONName("workflow_1_shard-1")
+	shouldFail.Store(true)
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.NoError(t, err)
+
+	// A new name flushes the cache, which holds the old DON's config.
+	pool.SetDONName("workflow_1_shard-2")
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.Error(t, err)
+
+	pool.SetDONName("")
+	shouldFail.Store(false)
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"workflow_1_shard-1", "workflow_1_shard-1", "workflow_1_shard-1", "workflow_1_shard-2", ""}, dons)
+}
