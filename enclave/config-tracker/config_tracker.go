@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-confidential-compute/types"
 	"github.com/smartcontractkit/chainlink-confidential-compute/util"
@@ -208,7 +209,8 @@ func postConfig(ctx context.Context, client *http.Client, configPort string, con
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal enclave config: %w", err)
 	}
-	payload, err := json.Marshal(types.ConfigRequest{Config: configBytes})
+	// TODO(PRIV-791): support multi-DON config in config-tracker
+	payload, err := json.Marshal(types.ConfigRequest{Config: configBytes}) //nolint:staticcheck // replaced by Configs in the per-DON tracker
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal config request: %w", err)
 	}
