@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/doyensec/safeurl"
 	httpcap "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/actions/http"
+	"github.com/smartcontractkit/chainlink-confidential-compute/types"
 	"github.com/smartcontractkit/chainlink-confidential-compute/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +37,45 @@ func TestFetch_MethodNotAllowed(t *testing.T) {
 	_, err := f.Fetch(context.Background(), &httpcap.Request{Url: "https://example.com/", Method: "TRACE"})
 	require.Error(t, err)
 	assert.EqualError(t, err, "method not allowed")
+}
+
+func TestDefaultPolicy_BodyCapsAreTenMiB(t *testing.T) {
+	policy := DefaultPolicy()
+	assert.EqualValues(t, 10*1024*1024, policy.MaxRequestBodyBytes)
+	assert.EqualValues(t, 10*1024*1024, policy.MaxResponseBodyBytes)
+}
+
+func TestFetch_RequestBodyTooLarge(t *testing.T) {
+	policy := DefaultPolicy()
+	policy.MaxRequestBodyBytes = 4
+	f := NewFetcherWithClient(policy, doerFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("oversized request must be rejected before transport")
+		return nil, nil
+	}))
+
+	_, err := f.Fetch(context.Background(), &httpcap.Request{
+		Url:    "https://example.com/",
+		Method: "POST",
+		Body:   []byte("12345"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), types.ErrRequestBodyTooLarge)
+}
+
+func TestFetch_ResponseBodyTooLarge(t *testing.T) {
+	policy := DefaultPolicy()
+	policy.MaxResponseBodyBytes = 4
+	f := NewFetcherWithClient(policy, doerFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("12345")),
+		}, nil
+	}))
+
+	_, err := f.Fetch(context.Background(), &httpcap.Request{Url: "https://example.com/", Method: "GET"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), types.ErrResponseBodyTooLarge)
 }
 
 func TestSetDefaultTimeout(t *testing.T) {

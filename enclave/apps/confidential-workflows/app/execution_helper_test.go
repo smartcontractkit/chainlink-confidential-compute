@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,6 +334,7 @@ func permissiveFetcher() *httpfetch.Fetcher {
 	return httpfetch.NewFetcherWithClient(httpfetch.Policy{
 		AllowedMethods:       []string{"GET", "POST", "PUT", "DELETE", "PATCH"},
 		DefaultTimeout:       time.Second,
+		MaxRequestBodyBytes:  1 << 20,
 		MaxResponseBodyBytes: 1 << 20,
 	}, util.NewUnrestrictedClient())
 }
@@ -445,6 +447,61 @@ func TestCallCapability_InterceptsHTTPAction_SSRFBlockReturns400(t *testing.T) {
 	require.NoError(t, resp.GetPayload().UnmarshalTo(out))
 	assert.Equal(t, uint32(http.StatusBadRequest), out.StatusCode)
 	assert.Equal(t, "upstream request blocked by enclave network policy", string(out.Body))
+}
+
+func TestCallCapability_HTTPActionBodyLimitsAreSurfaced(t *testing.T) {
+	tests := []struct {
+		name   string
+		policy httpfetch.Policy
+		input  *httpcap.Request
+		want   string
+	}{
+		{
+			name: "request body too large",
+			policy: httpfetch.Policy{
+				AllowedMethods:      []string{"POST"},
+				DefaultTimeout:      time.Second,
+				MaxRequestBodyBytes: 4,
+			},
+			input: &httpcap.Request{Url: "https://example.com", Method: "POST", Body: []byte("12345")},
+			want:  types.ErrRequestBodyTooLarge,
+		},
+		{
+			name: "response body too large",
+			policy: httpfetch.Policy{
+				AllowedMethods:       []string{"GET"},
+				DefaultTimeout:       time.Second,
+				MaxResponseBodyBytes: 4,
+			},
+			input: &httpcap.Request{Url: "https://example.com", Method: "GET"},
+			want:  types.ErrResponseBodyTooLarge,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &http.Client{Transport: httpRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("12345")),
+				}, nil
+			})}
+			helper := &enclaveExecutionHelper{
+				logger:      logger.Test(t),
+				httpFetcher: httpfetch.NewFetcherWithClient(tt.policy, client),
+			}
+			payload := &anypb.Any{}
+			require.NoError(t, anypb.MarshalFrom(payload, tt.input, proto.MarshalOptions{Deterministic: true}))
+
+			resp, err := helper.CallCapability(context.Background(), &sdkpb.CapabilityRequest{
+				Id:      httpserver.ClientID,
+				Method:  "SendRequest",
+				Payload: payload,
+			})
+			require.NoError(t, err)
+			assert.Contains(t, resp.GetError(), tt.want)
+		})
+	}
 }
 
 func TestCallCapability_InterceptsConsensusSimple_PassesValueThrough(t *testing.T) {

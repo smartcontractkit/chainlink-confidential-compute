@@ -1351,6 +1351,44 @@ func TestExecutor_HTTPRedirectIsUserError(t *testing.T) {
 	}
 }
 
+func TestExecutor_HTTPPayloadLimitIsUserError(t *testing.T) {
+	// http-actions runs inside the enclave, so an oversized request/response
+	// surfaces through the guest as an execution failure. The sentinel strings
+	// let the executor classify it as a workflow-author error rather than
+	// infrastructure.
+	for _, sentinel := range []string{enclavetypes.ErrRequestBodyTooLarge, enclavetypes.ErrResponseBodyTooLarge} {
+		t.Run(sentinel, func(t *testing.T) {
+			mockVaultDONCapability := &MockVaultDONCapability{}
+			mockVaultDONCapability.ExecuteFunc = func(ctx context.Context, req capabilities.CapabilityRequest) (capabilities.CapabilityResponse, error) {
+				respAny, err := anypb.New(getValidGetSecretsResponse())
+				require.NoError(t, err)
+				return capabilities.CapabilityResponse{Payload: respAny}, nil
+			}
+			mockVaultDON := framework.VaultDON{CryptographyThreshold: 1, Capability: mockVaultDONCapability}
+
+			enclaveErr := errors.New("failed to execute enclave request. enclave ID: abc, error: " +
+				"execute failed: executing wasm: " + sentinel + " (10485760 bytes)")
+			executeBatchCalls := 0
+			mockEnclaveClient := &MockEnclaveClient{}
+			mockEnclaveClient.ExecuteBatchFunc = func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error) {
+				executeBatchCalls++
+				return nil, enclaveErr
+			}
+
+			mockMetrics := NewMockMetrics()
+			_, err := setupAndExecuteExecutor(t, mockEnclaveClient, mockVaultDON, mockMetrics, getDefaultRateLimiter(), 3, 0)
+			require.Error(t, err)
+
+			var capErr caperrors.Error
+			require.True(t, errors.As(err, &capErr), "expected error to unwrap into caperrors.Error")
+			assert.Equal(t, caperrors.OriginUser, capErr.Origin())
+			assert.Equal(t, caperrors.InvalidArgument, capErr.Code())
+			assert.Equal(t, 1, executeBatchCalls, "a user error must short-circuit retries")
+			AssertCalledNTimes(t, mockMetrics, "execute_error", 0)
+		})
+	}
+}
+
 func TestExecutor_WasmExecutionTimeoutIsUserError(t *testing.T) {
 	t.Run("wasm execution timeout short-circuits retries as a user DeadlineExceeded error", func(t *testing.T) {
 		mockVaultDONCapability := &MockVaultDONCapability{}

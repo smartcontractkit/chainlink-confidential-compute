@@ -775,6 +775,7 @@ func (e *RealExecutor) Execute(ctx context.Context, protoBytes []byte, secrets [
 			}
 			if strings.Contains(err.Error(), types.ErrEncryptionRequestedNoKey) ||
 				strings.Contains(err.Error(), types.ErrKeyPresentNoEncryption) ||
+				strings.Contains(err.Error(), types.ErrRequestBodyTooLarge) ||
 				strings.Contains(err.Error(), types.ErrResponseBodyTooLarge) {
 				return caperrors.NewPublicUserError(fmt.Errorf("enclave request failed: %w", err), caperrors.InvalidArgument)
 			}

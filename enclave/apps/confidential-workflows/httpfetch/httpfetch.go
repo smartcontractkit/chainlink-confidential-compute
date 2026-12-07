@@ -27,24 +27,26 @@ import (
 )
 
 // Policy holds the knobs owned by this package: the method allowlist, the
-// default request timeout, and the response body cap. Scheme/IP/redirect
-// enforcement is handled by the shared restricted client in util; request-body
-// and timeout ceilings are enforced upstream by the capability validator.
+// default request timeout, and the request/response body caps. Scheme/IP/redirect
+// enforcement is handled by the shared restricted client in util.
 type Policy struct {
 	AllowedMethods       []string // uppercase
 	DefaultTimeout       time.Duration
+	MaxRequestBodyBytes  int64
 	MaxResponseBodyBytes int64
 }
 
 // DefaultPolicy returns the production policy, mirroring the standalone
 // confidential-http capability: the CRE SDK method set, a 30s default timeout
-// honouring any caller-supplied request timeout, and a ~1 MB response cap.
+// honouring any caller-supplied request timeout, and a 10 MiB cap on both
+// request and response bodies.
 // Transport restrictions (HTTPS only, private-network blocking) come from the
 // shared restricted client in util.
 func DefaultPolicy() Policy {
 	return Policy{
 		AllowedMethods:       []string{"GET", "POST", "PUT", "DELETE", "PATCH"},
 		DefaultTimeout:       types.DefaultEnclaveRequestTimeout,
+		MaxRequestBodyBytes:  types.MaxHTTPRequestBodyBytes,
 		MaxResponseBodyBytes: types.MaxHTTPResponseBodyBytes,
 	}
 }
@@ -68,7 +70,7 @@ type Fetcher struct {
 
 // NewFetcher builds a Fetcher on top of the shared restricted HTTP client
 // (HTTPS only, private-network blocking, no redirects). Method, timeout, and
-// response body caps are applied per-request in Fetch.
+// request/response body caps are applied per-request in Fetch.
 func NewFetcher(policy Policy) *Fetcher {
 	return NewFetcherWithClient(policy, util.NewRestrictedHTTPClient())
 }
@@ -112,6 +114,10 @@ func (f *Fetcher) Fetch(ctx context.Context, in *httpcap.Request) (*httpcap.Resp
 		return nil, errors.New("url is empty")
 	}
 
+	if f.policy.MaxRequestBodyBytes > 0 && int64(len(in.GetBody())) > f.policy.MaxRequestBodyBytes {
+		return nil, fmt.Errorf("%s (%d bytes)", types.ErrRequestBodyTooLarge, f.policy.MaxRequestBodyBytes)
+	}
+
 	timeout := resolveTimeout(in.GetTimeout(), time.Duration(f.defaultTimeout.Load()))
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -144,7 +150,7 @@ func (f *Fetcher) Fetch(ctx context.Context, in *httpcap.Request) (*httpcap.Resp
 		return nil, fmt.Errorf("reading response: %w", util.SanitizeOutboundHTTPError(err))
 	}
 	if int64(len(body)) > f.policy.MaxResponseBodyBytes {
-		return nil, fmt.Errorf("response body exceeds limit %d bytes", f.policy.MaxResponseBodyBytes)
+		return nil, fmt.Errorf("%s (%d bytes)", types.ErrResponseBodyTooLarge, f.policy.MaxResponseBodyBytes)
 	}
 
 	return &httpcap.Response{
