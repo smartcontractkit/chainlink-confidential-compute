@@ -841,9 +841,9 @@ type testRemoteDispatcher struct {
 	onCallCapability func(context.Context, *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error)
 }
 
-func (d *testRemoteDispatcher) SetConfig(_ types.EnclaveConfig) {}
+func (d *testRemoteDispatcher) SetConfig(_ *types.EnclaveConfigs) {}
 
-func (d *testRemoteDispatcher) CallCapability(ctx context.Context, _ string, _ string, _ string, _ string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error) {
+func (d *testRemoteDispatcher) CallCapability(ctx context.Context, _ string, _ string, _ string, _ string, _ string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error) {
 	if d.onCallCapability != nil {
 		return d.onCallCapability(ctx, req)
 	}
@@ -853,7 +853,7 @@ func (d *testRemoteDispatcher) CallCapability(ctx context.Context, _ string, _ s
 	}, nil
 }
 
-func (d *testRemoteDispatcher) GetSecrets(_ context.Context, _ string, _ [32]byte, req *sdkpb.GetSecretsRequest, _ string, _ string, _ string, _ []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error) {
+func (d *testRemoteDispatcher) GetSecrets(_ context.Context, _ string, _ string, _ [32]byte, req *sdkpb.GetSecretsRequest, _ string, _ string, _ string, _ []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error) {
 	if d.onGetSecrets != nil {
 		d.onGetSecrets()
 	}

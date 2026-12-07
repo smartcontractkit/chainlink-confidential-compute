@@ -75,8 +75,7 @@ type confidentialWorkflowsApp struct {
 	storageFactory    StorageFetcherFactory
 	dispatcher        RemoteDispatcher        // nil = local mode
 	dispatcherFactory RemoteDispatcherFactory // builds dispatcher on first GatewayURL injection
-	lastConfig        types.EnclaveConfig
-	haveConfig        bool
+	lastConfigs       *types.EnclaveConfigs
 }
 
 var _ types.EnclaveApp = (*confidentialWorkflowsApp)(nil)
@@ -248,10 +247,10 @@ func (a *confidentialWorkflowsApp) InjectSettings(raw json.RawMessage) error {
 			a.mu.Unlock()
 			return fmt.Errorf("building remote dispatcher: %w", err)
 		}
-		if a.haveConfig {
-			// Config may have arrived before credentials; apply it now so the
+		if a.lastConfigs != nil {
+			// Configs may have arrived before credentials; apply them now so the
 			// freshly built dispatcher has the vault's MasterPublicKey/T.
-			d.SetConfig(a.lastConfig)
+			d.SetConfig(a.lastConfigs)
 		}
 		a.dispatcher = d
 		a.logger.Infof("[app] remote dispatch enabled (gateway=%s)", req.GatewayURL)
@@ -260,19 +259,19 @@ func (a *confidentialWorkflowsApp) InjectSettings(raw json.RawMessage) error {
 	return nil
 }
 
-// OnConfigUpdate propagates the enclave config to the remote dispatcher so it
-// has the vault's MasterPublicKey and threshold for TDH2 decryption. It also
-// stores the config so a dispatcher built later (credentials can arrive after
-// config) picks it up in InjectSettings.
-func (a *confidentialWorkflowsApp) OnConfigUpdate(config types.EnclaveConfig) {
+// OnConfigUpdate propagates the per-DON enclave configs to the remote dispatcher
+// so it has each DON's signers and the vault's MasterPublicKey and threshold for
+// TDH2 decryption. It also stores them so a dispatcher built later (credentials
+// can arrive after config) picks them up in InjectSettings.
+// configs must not be modified afterwards.
+func (a *confidentialWorkflowsApp) OnConfigUpdate(configs *types.EnclaveConfigs) {
 	a.mu.Lock()
-	a.lastConfig = config
-	a.haveConfig = true
+	a.lastConfigs = configs
 	d := a.dispatcher
 	a.mu.Unlock()
 	if d != nil {
-		d.SetConfig(config)
-		a.logger.Infof("[app] dispatcher config updated: MasterPublicKey=%d bytes, T=%d", len(config.MasterPublicKey), config.T)
+		d.SetConfig(configs)
+		a.logger.Infof("[app] dispatcher config updated: DONs=%v", configs.DONNames())
 	}
 }
 
@@ -407,13 +406,13 @@ func (a *confidentialWorkflowsApp) Execute(requestID [32]byte, appID string, inp
 	}
 
 	var helper host.ExecutionHelper = &enclaveExecutionHelper{
-		requestID:      requestID,
-		workflowID:     execution.WorkflowId,
-		owner:          execution.GetOwner(),
-		executionID:    execution.GetExecutionId(),
-		orgID:          execution.GetOrgId(),
-		signedRequests: auth.SignedRequests,
-		// TODO(PRIV-790) Use auth.CapRegDONName in enclaveExecutionHelper and Gateway requests sent by RemoteDispatcher.
+		requestID:        requestID,
+		workflowID:       execution.WorkflowId,
+		owner:            execution.GetOwner(),
+		executionID:      execution.GetExecutionId(),
+		orgID:            execution.GetOrgId(),
+		signedRequests:   auth.SignedRequests,
+		capRegDONName:    auth.CapRegDONName,
 		logger:           a.logger,
 		emitter:          emitter,
 		remoteDispatcher: dispatcher,

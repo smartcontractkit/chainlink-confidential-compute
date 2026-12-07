@@ -97,7 +97,7 @@ func NewEnclaveServer(
 
 	configs := types.NewEnclaveConfigs()
 	if !config.IsZero() {
-		_ = configs.Set("", config)
+		_ = configs.Set("", config) // fresh set: cannot overlap
 	}
 
 	return &enclaveServer{
@@ -290,6 +290,18 @@ func (s *enclaveServer) handleMemory(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// notifyConfigUpdate passes all per-DON configs to the app if it supports config
+// updates (e.g., to propagate each DON's signers, MasterPublicKey and threshold
+// to the remote dispatcher). Must be called with configLock held.
+func (s *enclaveServer) notifyConfigUpdate() {
+	type configurable interface {
+		OnConfigUpdate(*types.EnclaveConfigs)
+	}
+	if c, ok := s.app.(configurable); ok {
+		c.OnConfigUpdate(s.configs.Clone())
+	}
+}
+
 // handleSetConfig handles the /config endpoint.
 // It sets the enclave configuration and returns an attestation of the current config.
 func (s *enclaveServer) handleSetConfig(w http.ResponseWriter, r *http.Request) {
@@ -334,21 +346,15 @@ func (s *enclaveServer) handleSetConfig(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, fmt.Sprintf("failed to parse new config: %v", err), http.StatusBadRequest)
 			return
 		}
-		_ = next.Set("", newConfig)
+		_ = next.Set("", newConfig) // fresh set: cannot overlap
 	}
 
 	s.configs = next
 	s.configSet = true
 
-	// Notify the app if it supports config updates (e.g., to propagate
-	// MasterPublicKey and threshold to the remote dispatcher for TDH2).
-	type configurable interface {
-		OnConfigUpdate(types.EnclaveConfig)
-	}
-	defaultDON, defaultConfig, hasDefault := next.Default()
-	if c, ok := s.app.(configurable); ok && hasDefault {
-		c.OnConfigUpdate(defaultConfig)
-	}
+	s.notifyConfigUpdate()
+
+	defaultDON, defaultConfig, _ := next.Default()
 
 	resp := types.SetConfigResponse{
 		Config:  defaultConfig,
@@ -526,15 +532,7 @@ func (s *enclaveServer) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// Notify the app if it supports config updates (e.g., to propagate
-	// MasterPublicKey and threshold to the remote dispatcher for TDH2).
-	type configurable interface {
-		OnConfigUpdate(types.EnclaveConfig)
-	}
-	_, defaultConfig, hasDefault := s.configs.Default()
-	if c, ok := s.app.(configurable); ok && hasDefault {
-		c.OnConfigUpdate(defaultConfig)
-	}
+	s.notifyConfigUpdate()
 
 	resp.Applied = true
 	setConfigResp := types.SetConfigResponse{Config: newConfig}

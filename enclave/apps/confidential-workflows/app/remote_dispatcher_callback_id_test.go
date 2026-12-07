@@ -14,6 +14,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/teeattestation"
 	"github.com/smartcontractkit/chainlink-confidential-compute/enclave/apps/confidential-workflows/gateway"
 	signatureverifier "github.com/smartcontractkit/chainlink-confidential-compute/enclave/services/signature-verifier"
+	"github.com/smartcontractkit/chainlink-confidential-compute/types"
 	sdkpb "github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,6 +84,7 @@ func TestGetSecrets_RetryOnNewEnclaveKeyFetchesFreshResult(t *testing.T) {
 		)
 		resp, err := d.GetSecrets(
 			context.Background(),
+			"",
 			"wf-secrets",
 			[32]byte{1},
 			&sdkpb.GetSecretsRequest{
@@ -105,6 +107,64 @@ func TestGetSecrets_RetryOnNewEnclaveKeyFetchesFreshResult(t *testing.T) {
 
 	getSecret(t, "enclave-2-key")
 	assert.Equal(t, 2, fetches, "a retry on a new enclave key fetches a result for its own request")
+}
+
+// TestGetSecrets_UsesExecutionDONConfig covers that a secrets request attaches,
+// routes by and verifies against the config of the DON that signed the execution.
+func TestGetSecrets_UsesExecutionDONConfig(t *testing.T) {
+	shard0Signers, shard1Signers := newRelaySigners(t, 2), newRelaySigners(t, 4)
+	shard1 := relayDONConfig(shard1Signers, 1)
+	secretID := confidentialrelay.SecretIdentifier{Key: "API_KEY", Namespace: "main"}
+	result := confidentialrelay.SecretsResponseResult{
+		Secrets: []confidentialrelay.SecretEntry{{
+			ID:              secretID,
+			Ciphertext:      base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+			EncryptedShares: []string{base64.StdEncoding.EncodeToString([]byte("share"))},
+		}},
+	}
+
+	var received confidentialrelay.SecretsRequestParams
+	srv := httptest.NewServer(jsonRPCHandler(t, func(_ string, raw json.RawMessage) (any, error) {
+		received = confidentialrelay.SecretsRequestParams{}
+		require.NoError(t, json.Unmarshal(raw, &received))
+		return signSecretsBundle(t, result, received, shard1Signers), nil
+	}))
+	defer srv.Close()
+
+	d := NewRemoteDispatcher(
+		gateway.NewGatewayClient(srv.URL, nil),
+		echoAttestor{},
+		types.EnclaveConfig{},
+		logger.Test(t),
+		&stubKeychain{kp: &stubKeypair{pub: []byte("enclave-key")}},
+		&stubCombiner{aggregateFn: func([]byte, [][]byte, []byte, int) ([]byte, error) { return []byte("value"), nil }},
+		signatureverifier.NewEd25519SignatureVerifier(),
+		0, 0, 0,
+	)
+	d.SetConfig(enclaveConfigs(t, map[string]types.EnclaveConfig{"wf": relayDONConfig(shard0Signers, 1), "wf_shard-1": shard1}))
+	getSecret := func(capRegDONName string) error {
+		_, err := d.GetSecrets(
+			context.Background(),
+			capRegDONName,
+			"wf-secrets",
+			[32]byte{1},
+			&sdkpb.GetSecretsRequest{Requests: []*sdkpb.SecretRequest{{Id: secretID.Key, Namespace: secretID.Namespace}}},
+			"0x0123456789abcdef0123456789abcdef01234567",
+			strings.Repeat("a", 64),
+			"",
+			nil,
+		)
+		return err
+	}
+
+	require.NoError(t, getSecret("wf_shard-1"))
+	assert.Equal(t, "wf", received.WorkflowDonName)
+	assert.Equal(t, 1, received.WorkflowDONShardIndex)
+	assert.Equal(t, shard1.Signers, received.EnclaveConfig.Signers)
+
+	// Shard 0 expects its own relay signers, so shard 1's signatures do not reach quorum.
+	require.Error(t, getSecret("wf"))
+	assert.Equal(t, 0, received.WorkflowDONShardIndex)
 }
 
 func TestRelaySecretsCallbackID(t *testing.T) {
