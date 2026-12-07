@@ -37,6 +37,9 @@ const (
 	SettingsPath  = "/settings"
 )
 
+// SignerSetQueryParam selects a signer set's config on PublicKeyPath by its name.
+const SignerSetQueryParam = "signerSet"
+
 type EnclaveType string
 
 const (

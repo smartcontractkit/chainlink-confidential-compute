@@ -7,18 +7,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	enclaveclient "github.com/smartcontractkit/chainlink-confidential-compute/enclave-client"
 	enclaveselector "github.com/smartcontractkit/chainlink-confidential-compute/enclave-client/enclave-selector"
 	testdata "github.com/smartcontractkit/chainlink-confidential-compute/enclave-client/test-data"
 	"github.com/smartcontractkit/chainlink-confidential-compute/enclave/nitro"
 	"github.com/smartcontractkit/chainlink-confidential-compute/types"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // Test fixtures and helpers
@@ -2469,4 +2471,59 @@ func TestGetPublicKeys_RetriesExhaustedReturnsError(t *testing.T) {
 
 	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
 	require.Error(t, err, "exhausted retries should surface an error")
+}
+
+func TestPublicKeyQueryParams(t *testing.T) {
+	t.Parallel()
+	fixture := newTestFixture(t)
+	var (
+		mu         sync.Mutex
+		signerSets []string
+	)
+	var shouldFail atomic.Bool
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		signerSets = append(signerSets, r.URL.Query().Get(types.SignerSetQueryParam))
+		mu.Unlock()
+		if shouldFail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		resp := fixture.createPublicKeyResponse(5 * time.Minute)
+		require.NoError(t, json.NewEncoder(w).Encode(&resp))
+	}))
+	defer mockServer.Close()
+
+	pool, err := enclaveclient.NewPoolWithConfig(fixture.createNodes(mockServer.URL, 1), &mockSingleEnclaveSelector{}, nil, enclaveclient.PoolConfig{
+		Cache:                    defaultCacheConfig(),
+		RequestTimeoutResolverFn: defaultRequestTimeoutResolver(),
+		PublicKeyQueryParams:     url.Values{types.SignerSetQueryParam: {"workflow_1_shard-1"}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.NoError(t, err)
+	_, err = pool.GetConfigs(context.Background())
+	require.NoError(t, err)
+
+	// Same params keep the cache: a failed fetch falls back to it.
+	pool.SetPublicKeyQueryParams(url.Values{types.SignerSetQueryParam: {"workflow_1_shard-1"}})
+	shouldFail.Store(true)
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.NoError(t, err)
+
+	// New params flush the cache, which holds the old signer set's config.
+	pool.SetPublicKeyQueryParams(url.Values{types.SignerSetQueryParam: {"workflow_1_shard-2"}})
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.Error(t, err)
+
+	pool.SetPublicKeyQueryParams(nil)
+	shouldFail.Store(false)
+	_, err = pool.GetPublicKeys(context.Background(), fixture.RequestID, nil)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"workflow_1_shard-1", "workflow_1_shard-1", "workflow_1_shard-1", "workflow_1_shard-2", ""}, signerSets)
 }

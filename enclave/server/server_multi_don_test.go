@@ -178,20 +178,20 @@ func TestPublicKeys_PerDON(t *testing.T) {
 	m := newMultiDONServer(t)
 	shard0, shard1 := newDON(t, 1, 0), newDON(t, 1, 0)
 
-	code, _ := m.publicKeys("?don=wf")
+	code, _ := m.publicKeys("?signerSet=wf")
 	assert.Equal(t, http.StatusServiceUnavailable, code)
 
 	legacy := newMultiDONServer(t)
 	require.Equal(t, http.StatusOK, legacy.postLegacy(shard0.config).Code)
-	_, resp := legacy.publicKeys("?don=wf")
+	_, resp := legacy.publicKeys("?signerSet=wf")
 	assert.Equal(t, shard0.config, resp.Config, "the legacy config serves any DON")
 
 	require.Equal(t, http.StatusOK, m.post(map[string]types.EnclaveConfig{"wf": shard0.config, "wf_shard-1": shard1.config}).Code)
-	_, resp = m.publicKeys("?don=wf_shard-1")
+	_, resp = m.publicKeys("?signerSet=wf_shard-1")
 	assert.Equal(t, shard1.config, resp.Config)
 	_, resp = m.publicKeys("")
 	assert.Equal(t, shard0.config, resp.Config, "older nodes get shard 0")
-	code, _ = m.publicKeys("?don=unknown")
+	code, _ = m.publicKeys("?signerSet=unknown")
 	assert.Equal(t, http.StatusServiceUnavailable, code)
 }
 

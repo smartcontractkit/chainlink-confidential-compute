@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -60,12 +61,13 @@ var mockPeerID3 = p2ptypes.PeerID{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1
 type MockEnclaveClient struct {
 	callCount int
 
-	GetPublicKeysFunc func(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error)
-	ExecuteBatchFunc  func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error)
-	UpdateNodesFunc   func(ctx context.Context, nodes []enclavetypes.Enclave) error
-	UpdateConfigFunc  func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
-	GetConfigsFunc    func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
-	CloseFunc         func() error
+	GetPublicKeysFunc           func(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error)
+	ExecuteBatchFunc            func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error)
+	UpdateNodesFunc             func(ctx context.Context, nodes []enclavetypes.Enclave) error
+	UpdateConfigFunc            func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
+	GetConfigsFunc              func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
+	SetPublicKeyQueryParamsFunc func(params url.Values)
+	CloseFunc                   func() error
 }
 
 func (m *MockEnclaveClient) GetPublicKeys(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error) {
@@ -147,6 +149,12 @@ func (m *MockEnclaveClient) GetConfigs(ctx context.Context) ([]enclavetypes.Encl
 }
 
 func (m *MockEnclaveClient) GetCacheStats() map[string]interface{} { return nil }
+
+func (m *MockEnclaveClient) SetPublicKeyQueryParams(params url.Values) {
+	if m.SetPublicKeyQueryParamsFunc != nil {
+		m.SetPublicKeyQueryParamsFunc(params)
+	}
+}
 
 func (m *MockEnclaveClient) Close() error {
 	if m.CloseFunc != nil {
@@ -2194,6 +2202,28 @@ func sortedMembers(members ...p2ptypes.PeerID) [][]byte {
 	}
 	slices.SortFunc(out, bytes.Compare)
 	return out
+}
+
+func TestEnsureFreshEnclaves_SetsSignerSetQueryParam(t *testing.T) {
+	var calls []string
+	mc := &MockEnclaveClient{
+		SetPublicKeyQueryParamsFunc: func(params url.Values) {
+			calls = append(calls, params.Get(enclavetypes.SignerSetQueryParam))
+		},
+		UpdateNodesFunc: func(ctx context.Context, _ []enclavetypes.Enclave) error {
+			calls = append(calls, "UpdateNodes")
+			return nil
+		},
+	}
+	node := nodeWith([]p2ptypes.PeerID{mockPeerID1, mockPeerID2}, 0)
+	node.WorkflowDON.Name = "workflow_1_shard-1"
+	exec, _ := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return node })
+
+	require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+	node.WorkflowDON.Name = "workflow_1_shard-2"
+	require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+
+	assert.Equal(t, []string{"workflow_1_shard-1", "UpdateNodes", "workflow_1_shard-2", "UpdateNodes"}, calls)
 }
 
 func TestEnsureFreshEnclaves_ConfigUpdateProposal(t *testing.T) {

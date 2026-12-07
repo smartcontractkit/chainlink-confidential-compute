@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/smartcontractkit/chainlink-common/pkg/logger"
-	"github.com/smartcontractkit/chainlink-confidential-compute/types"
-	"github.com/smartcontractkit/chainlink-evm/gethwrappers/workflow/generated/capabilities_registry_wrapper_v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
+
+	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-confidential-compute/types"
+	"github.com/smartcontractkit/chainlink-evm/gethwrappers/workflow/generated/capabilities_registry_wrapper_v2"
 )
 
 func TestNewConfigTracker(t *testing.T) {
@@ -677,7 +678,7 @@ func createTestLogger(t *testing.T) logger.Logger {
 	return lggr
 }
 
-// fakeEnclave serves /publicKeys?don=<name> from configs (503 when missing) and
+// fakeEnclave serves /publicKeys?signerSet=<name> from configs (503 when missing) and
 // records POST /config requests.
 type fakeEnclave struct {
 	mu         sync.Mutex
@@ -692,7 +693,7 @@ func (f *fakeEnclave) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch r.URL.Path {
 	case types.PublicKeyPath:
-		don := r.URL.Query().Get("don")
+		don := r.URL.Query().Get(types.SignerSetQueryParam)
 		f.queried = append(f.queried, don)
 		cfg, ok := f.configs[don]
 		if !ok {
