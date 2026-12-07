@@ -119,15 +119,22 @@ const (
 	// OOM by returning an arbitrarily large body.
 	MaxEnclaveResponseBodyBytes = 10 << 20
 
+	// MaxHTTPRequestBodyBytes bounds request bodies sent to arbitrary upstream
+	// endpoints by the confidential-workflows http-actions path, matching the
+	// enclave's 10 MiB payload ceiling. (confidential-http enforces its own
+	// CRE-setting request-size limit.)
+	MaxHTTPRequestBodyBytes = 10 << 20
+
 	// MaxHTTPResponseBodyBytes bounds response bodies read from arbitrary
 	// upstream endpoints by the outbound HTTP capabilities (confidential-http
 	// and the confidential-workflows http-actions path), so a large response
-	// cannot exhaust enclave memory.
-	MaxHTTPResponseBodyBytes = 1000 * 1024
+	// cannot exhaust enclave memory. Matches MaxHTTPRequestBodyBytes.
+	MaxHTTPResponseBodyBytes = 10 << 20
 
 	// Enclave app user-facing error messages (shared between enclave app and executor)
 	ErrEncryptionRequestedNoKey = "encryption requested but no AES-GCM key in secrets"
 	ErrKeyPresentNoEncryption   = "AES-GCM key present but encryption not requested"
+	ErrRequestBodyTooLarge      = "request body exceeds maximum allowed size"
 	ErrResponseBodyTooLarge     = "response body exceeds maximum allowed size"
 	ErrHTTPRedirectNotAllowed   = "redirects are not allowed"
 	ErrQuorumTimeout            = "quorum_timeout"

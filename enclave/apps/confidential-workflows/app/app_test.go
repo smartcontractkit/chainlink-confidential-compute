@@ -166,6 +166,7 @@ func TestExecute_HttpCallWasm(t *testing.T) {
 	fetcher := httpfetch.NewFetcherWithClient(httpfetch.Policy{
 		AllowedMethods:       []string{"GET", "POST", "PUT", "DELETE", "PATCH"},
 		DefaultTimeout:       5 * time.Second,
+		MaxRequestBodyBytes:  10 << 20,
 		MaxResponseBodyBytes: 10 << 20,
 	}, util.NewUnrestrictedClient())
 
