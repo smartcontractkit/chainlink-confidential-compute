@@ -41,8 +41,8 @@ func TestFetch_MethodNotAllowed(t *testing.T) {
 
 func TestDefaultPolicy_BodyCapsAreTenMiB(t *testing.T) {
 	policy := DefaultPolicy()
-	assert.EqualValues(t, 10<<20, policy.MaxRequestBodyBytes)
-	assert.EqualValues(t, 10<<20, policy.MaxResponseBodyBytes)
+	assert.EqualValues(t, 10*1024*1024, policy.MaxRequestBodyBytes)
+	assert.EqualValues(t, 10*1024*1024, policy.MaxResponseBodyBytes)
 }
 
 func TestFetch_RequestBodyTooLarge(t *testing.T) {
