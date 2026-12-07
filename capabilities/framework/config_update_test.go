@@ -2,6 +2,7 @@ package framework
 
 import (
 	"context"
+	"net/url"
 	"sync"
 	"testing"
 
@@ -38,6 +39,7 @@ func (s *stubEnclaveClient) GetConfigs(context.Context) ([]types.EnclaveConfig, 
 	return nil, nil
 }
 func (s *stubEnclaveClient) GetCacheStats() map[string]interface{} { return nil }
+func (s *stubEnclaveClient) SetPublicKeyQueryParams(url.Values)    {}
 func (s *stubEnclaveClient) Close() error                          { return nil }
 
 func TestBroadcastConfigUpdate_DropsWhenProposalInFlight(t *testing.T) {
@@ -49,6 +51,26 @@ func TestBroadcastConfigUpdate_DropsWhenProposalInFlight(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, stub.getPublicKeysCalls, "must not contact enclaves while a proposal is already in flight")
 	assert.True(t, e.proposalInFlight.Load(), "the in-flight flag owned by the other proposal must be left set")
+}
+
+func TestValidateEnclaveSigners_Membership(t *testing.T) {
+	onchain := [][]byte{{1}, {2}}
+	confirmed := [][]byte{{1}, {3}}
+	e := &RealExecutor{}
+
+	err := e.validateEnclaveSigners(types.EnclaveConfig{Signers: onchain, F: 1})
+	require.ErrorContains(t, err, "DON members not set")
+
+	// No confirmed membership yet: validated against the on-chain one.
+	e.setOnchainMembership(onchain, 1)
+	require.NoError(t, e.validateEnclaveSigners(types.EnclaveConfig{Signers: onchain, F: 1}))
+	require.Error(t, e.validateEnclaveSigners(types.EnclaveConfig{Signers: confirmed, F: 1}))
+	require.Error(t, e.validateEnclaveSigners(types.EnclaveConfig{Signers: onchain, F: 0}))
+
+	// The confirmed membership takes precedence.
+	e.setDONMembership(confirmed, 1)
+	require.NoError(t, e.validateEnclaveSigners(types.EnclaveConfig{Signers: confirmed, F: 1}))
+	require.Error(t, e.validateEnclaveSigners(types.EnclaveConfig{Signers: onchain, F: 1}))
 }
 
 // TestDONMembership_ConcurrentAccess exercises the accessors under the race detector

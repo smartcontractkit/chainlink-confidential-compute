@@ -152,7 +152,7 @@ func (s *enclaveServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Reque
 	s.configLock.Lock()
 	var config types.EnclaveConfig
 	var ok bool
-	if don := r.URL.Query().Get("don"); don != "" {
+	if don := r.URL.Query().Get(types.SignerSetQueryParam); don != "" {
 		config, ok = s.configs.Lookup(don)
 	} else {
 		_, config, ok = s.configs.Default()
