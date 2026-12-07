@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	urlpkg "net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -88,9 +90,8 @@ type PoolConfig struct {
 	// PublicKeyRetriesBackoff is the wait between public-key fetch retry attempts.
 	PublicKeyRetriesBackoff time.Duration
 
-	// DONName is the CapReg name of the local workflow DON. When set, public key
-	// fetches ask the enclave for that DON's config.
-	DONName string
+	// PublicKeyQueryParams are added to every public key fetch.
+	PublicKeyQueryParams urlpkg.Values
 }
 
 type scopedEmitter struct {
@@ -158,8 +159,8 @@ type enclavePool struct {
 	publicKeyRetriesMax     int
 	publicKeyRetriesBackoff time.Duration
 
-	donName   string
-	donNameMu sync.RWMutex
+	publicKeyQueryParams   urlpkg.Values
+	publicKeyQueryParamsMu sync.RWMutex
 }
 
 var _ EnclaveClient = (*enclavePool)(nil)
@@ -204,14 +205,14 @@ func NewPoolWithConfig(
 		requestTimeoutResolverFn: config.RequestTimeoutResolverFn,
 		publicKeyRetriesMax:      config.PublicKeyRetriesMax,
 		publicKeyRetriesBackoff:  config.PublicKeyRetriesBackoff,
-		donName:                  config.DONName,
+		publicKeyQueryParams:     cloneQueryParams(config.PublicKeyQueryParams),
 	}
 
 	if pool.lggr == nil {
 		pool.lggr = nopLogger{}
 	}
 
-	pool.lggr.Infow("enclave pool created", "nodeCount", len(nodes), "donName", config.DONName, "cacheEnabled", config.Cache.EnableCache, "proactiveRefresh", config.Cache.EnableProactiveRefresh, "sessionPersistence", config.Session.EnableSessionPersistence)
+	pool.lggr.Infow("enclave pool created", "nodeCount", len(nodes), "publicKeyQueryParams", config.PublicKeyQueryParams, "cacheEnabled", config.Cache.EnableCache, "proactiveRefresh", config.Cache.EnableProactiveRefresh, "sessionPersistence", config.Session.EnableSessionPersistence)
 
 	if config.Cache.EnableCache {
 		pool.publicKeyCache = util.NewCache[cachedPublicKeyData](&config.Cache.DefaultTTL, &config.Cache.CleanupInterval)
@@ -483,27 +484,29 @@ func (c *enclavePool) UpdateConfig(ctx context.Context, update types.UpdateConfi
 	return errs
 }
 
-// SetDONName changes the DON whose config public key fetches ask for, e.g. after
-// the local node moved to another shard. Cached keys carry the old DON's config,
-// so the cache is flushed on change.
-func (c *enclavePool) SetDONName(name string) {
-	c.donNameMu.Lock()
-	old := c.donName
-	c.donName = name
-	c.donNameMu.Unlock()
-	if old == name {
+// SetPublicKeyQueryParams replaces the query params added to public key fetches.
+// Cached keys were fetched with the old params, so the cache is flushed on change.
+func (c *enclavePool) SetPublicKeyQueryParams(params urlpkg.Values) {
+	params = cloneQueryParams(params)
+	c.publicKeyQueryParamsMu.Lock()
+	old := c.publicKeyQueryParams
+	c.publicKeyQueryParams = params
+	c.publicKeyQueryParamsMu.Unlock()
+	if maps.EqualFunc(old, params, slices.Equal) {
 		return
 	}
-	c.lggr.Infow("enclave pool DON name changed", "oldDONName", old, "donName", name)
+	c.lggr.Infow("enclave pool public key query params changed", "old", old, "new", params)
 	if c.publicKeyCache != nil {
 		c.publicKeyCache.Flush()
 	}
 }
 
-func (c *enclavePool) getDONName() string {
-	c.donNameMu.RLock()
-	defer c.donNameMu.RUnlock()
-	return c.donName
+func cloneQueryParams(params urlpkg.Values) urlpkg.Values {
+	out := make(urlpkg.Values, len(params))
+	for k, v := range params {
+		out[k] = slices.Clone(v)
+	}
+	return out
 }
 
 // GetConfigs returns each enclave's current config, ordered the same as the pool's
@@ -804,12 +807,11 @@ func (c *enclavePool) refreshSingleKey(ctx context.Context, enclave types.Enclav
 func (c *enclavePool) getSingleEnclavePublicKey(ctx context.Context, enclave types.Enclave, requestID [32]byte) (*types.EnclavePublicKeyData, error) {
 	enclaveIDHex := hex.EncodeToString(enclave.EnclaveID[:])
 	endpoint := enclave.EnclaveURL + types.PublicKeyPath
-	params := urlpkg.Values{}
+	c.publicKeyQueryParamsMu.RLock()
+	params := cloneQueryParams(c.publicKeyQueryParams)
+	c.publicKeyQueryParamsMu.RUnlock()
 	if requestID != ([32]byte{}) {
 		params.Set("requestID", hex.EncodeToString(requestID[:]))
-	}
-	if donName := c.getDONName(); donName != "" {
-		params.Set(types.DONQueryParam, donName)
 	}
 	urlWithParams := endpoint + "?" + params.Encode()
 

@@ -186,9 +186,9 @@ func (h *hostServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Request)
 	if requestID := r.URL.Query().Get("requestID"); requestID != "" {
 		q.Set("requestID", requestID)
 	}
-	// Forward don so the enclave returns that DON's config.
-	if don := r.URL.Query().Get(types.DONQueryParam); don != "" {
-		q.Set(types.DONQueryParam, don)
+	// Forward signerSet so the enclave returns that signer set's config.
+	if signerSet := r.URL.Query().Get(types.SignerSetQueryParam); signerSet != "" {
+		q.Set(types.SignerSetQueryParam, signerSet)
 	}
 	req.URL.RawQuery = q.Encode()
 

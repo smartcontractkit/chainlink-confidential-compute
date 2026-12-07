@@ -17,14 +17,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/smartcontractkit/chainlink-confidential-compute/enclave/fake"
 	"github.com/smartcontractkit/chainlink-confidential-compute/enclave/server"
 	"github.com/smartcontractkit/chainlink-confidential-compute/enclave/services/keychain"
 	signatureverifier "github.com/smartcontractkit/chainlink-confidential-compute/enclave/services/signature-verifier"
 	"github.com/smartcontractkit/chainlink-confidential-compute/types"
 	"github.com/smartcontractkit/chainlink-confidential-compute/util"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -83,13 +84,13 @@ func TestPublicKeysConfigHydration(t *testing.T) {
 			t.Cleanup(host.cancel)
 			setTestConfig(t, host, tc.initial)
 			w := httptest.NewRecorder()
-			host.handleGetPublicKeys(w, httptest.NewRequest(http.MethodGet, "/publicKeys?requestID=deadbeef&don=wf_shard-1", nil))
+			host.handleGetPublicKeys(w, httptest.NewRequest(http.MethodGet, "/publicKeys?requestID=deadbeef&signerSet=wf_shard-1", nil))
 			assert.Equal(t, tc.status, w.Code)
 			assert.Equal(t, tc.body, w.Body.String())
 			assert.Equal(t, "unchanged", w.Header().Get("X-Enclave"))
 			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 			assert.Equal(t, "deadbeef", transport.requests[0].URL.Query().Get("requestID"))
-			assert.Equal(t, "wf_shard-1", transport.requests[0].URL.Query().Get("don"))
+			assert.Equal(t, "wf_shard-1", transport.requests[0].URL.Query().Get(types.SignerSetQueryParam))
 			assert.Equal(t, tc.want, hostConfig(t, host))
 		})
 	}
@@ -363,7 +364,7 @@ func postConfigs(t *testing.T, host *hostServer, configs map[string]types.Enclav
 func ephemeralKey(t *testing.T, host *hostServer, don string) []byte {
 	t.Helper()
 	w := httptest.NewRecorder()
-	host.handleGetPublicKeys(w, httptest.NewRequest(http.MethodGet, "/publicKeys?don="+don, nil))
+	host.handleGetPublicKeys(w, httptest.NewRequest(http.MethodGet, "/publicKeys?signerSet="+don, nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var publicKeys types.PublicKeyResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &publicKeys))

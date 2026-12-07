@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -990,7 +991,7 @@ func (e *RealExecutor) initLazily(ctx context.Context) error {
 		RequestTimeoutResolverFn: e.newRequestTimeoutResolver(),
 		PublicKeyRetriesMax:      parsedConfig.PublicKeyRetriesMax,
 		PublicKeyRetriesBackoff:  parsedConfig.PublicKeyRetriesBackoff,
-		DONName:                  localNode.WorkflowDON.Name,
+		PublicKeyQueryParams:     signerSetQueryParams(localNode.WorkflowDON.Name),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create enclave pool: %w", err)
@@ -1091,7 +1092,7 @@ func (e *RealExecutor) EnsureFreshEnclaves(ctx context.Context) error {
 	}
 
 	sortEnclaveNodes(nodes)
-	e.enclaveClient.SetDONName(localNode.WorkflowDON.Name)
+	e.enclaveClient.SetPublicKeyQueryParams(signerSetQueryParams(localNode.WorkflowDON.Name))
 	if err := e.enclaveClient.UpdateNodes(ctx, nodes); err != nil {
 		e.lggr.Warnw("node update failed, continuing to use old nodes & measurements",
 			"endpoint", "publicKeys",
@@ -1819,4 +1820,13 @@ func sortEnclaveNodes(nodes []types.Enclave) {
 
 func getVaultDONThreshold(possiblyFaultyNodes int) int {
 	return 2*possiblyFaultyNodes + 1
+}
+
+// signerSetQueryParams asks enclaves for the config of the local workflow DON,
+// whose CapReg name names its signer set.
+func signerSetQueryParams(donName string) url.Values {
+	if donName == "" {
+		return nil
+	}
+	return url.Values{types.SignerSetQueryParam: {donName}}
 }

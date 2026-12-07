@@ -37,8 +37,8 @@ const (
 	SettingsPath  = "/settings"
 )
 
-// DONQueryParam selects a DON's config on PublicKeyPath by its CapReg DON name.
-const DONQueryParam = "don"
+// SignerSetQueryParam selects a signer set's config on PublicKeyPath by its name.
+const SignerSetQueryParam = "signerSet"
 
 type EnclaveType string
 

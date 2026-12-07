@@ -197,7 +197,7 @@ func readDON(ctx context.Context, lggr logger.Logger, reg CapabilitiesRegistry, 
 // fetchEnclaveConfig returns the enclave's config for DON donName; missing is
 // true when the enclave has none (503).
 func fetchEnclaveConfig(ctx context.Context, lggr logger.Logger, client *http.Client, hostPort, donName string) (cfg types.EnclaveConfig, missing bool, err error) {
-	endpoint := localhostPrefix + ":" + hostPort + types.PublicKeyPath + "?" + url.Values{"don": {donName}}.Encode()
+	endpoint := localhostPrefix + ":" + hostPort + types.PublicKeyPath + "?" + url.Values{types.SignerSetQueryParam: {donName}}.Encode()
 	lggr.Infof("Fetching enclave config from: %s", endpoint)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

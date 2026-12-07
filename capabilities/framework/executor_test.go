@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -60,13 +61,13 @@ var mockPeerID3 = p2ptypes.PeerID{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1
 type MockEnclaveClient struct {
 	callCount int
 
-	GetPublicKeysFunc func(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error)
-	ExecuteBatchFunc  func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error)
-	UpdateNodesFunc   func(ctx context.Context, nodes []enclavetypes.Enclave) error
-	UpdateConfigFunc  func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
-	GetConfigsFunc    func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
-	SetDONNameFunc    func(name string)
-	CloseFunc         func() error
+	GetPublicKeysFunc           func(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error)
+	ExecuteBatchFunc            func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error)
+	UpdateNodesFunc             func(ctx context.Context, nodes []enclavetypes.Enclave) error
+	UpdateConfigFunc            func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
+	GetConfigsFunc              func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
+	SetPublicKeyQueryParamsFunc func(params url.Values)
+	CloseFunc                   func() error
 }
 
 func (m *MockEnclaveClient) GetPublicKeys(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error) {
@@ -149,9 +150,9 @@ func (m *MockEnclaveClient) GetConfigs(ctx context.Context) ([]enclavetypes.Encl
 
 func (m *MockEnclaveClient) GetCacheStats() map[string]interface{} { return nil }
 
-func (m *MockEnclaveClient) SetDONName(name string) {
-	if m.SetDONNameFunc != nil {
-		m.SetDONNameFunc(name)
+func (m *MockEnclaveClient) SetPublicKeyQueryParams(params url.Values) {
+	if m.SetPublicKeyQueryParamsFunc != nil {
+		m.SetPublicKeyQueryParamsFunc(params)
 	}
 }
 
@@ -2203,10 +2204,12 @@ func sortedMembers(members ...p2ptypes.PeerID) [][]byte {
 	return out
 }
 
-func TestEnsureFreshEnclaves_SetsDONName(t *testing.T) {
+func TestEnsureFreshEnclaves_SetsSignerSetQueryParam(t *testing.T) {
 	var calls []string
 	mc := &MockEnclaveClient{
-		SetDONNameFunc: func(name string) { calls = append(calls, name) },
+		SetPublicKeyQueryParamsFunc: func(params url.Values) {
+			calls = append(calls, params.Get(enclavetypes.SignerSetQueryParam))
+		},
 		UpdateNodesFunc: func(ctx context.Context, _ []enclavetypes.Enclave) error {
 			calls = append(calls, "UpdateNodes")
 			return nil
