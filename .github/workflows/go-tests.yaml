@@ -679,14 +679,17 @@ jobs:
         # The shim forwards it to the postgres container started by setup-postgres,
         # so the client version always matches the server image exactly instead of
         # depending on the runner's apt/dnf client (which can be older than the
-        # server tag and refuse to dump it).
+        # server tag and refuse to dump it). Prepended via GITHUB_PATH because
+        # self-hosted runners put /usr/bin (with a PG15 pg_dump) before /usr/local/bin.
         run: |
-          sudo tee /usr/local/bin/pg_dump > /dev/null <<'EOF'
+          mkdir -p "$RUNNER_TEMP/pgbin"
+          cat > "$RUNNER_TEMP/pgbin/pg_dump" <<'EOF'
           #!/bin/bash
           exec docker exec -i cl_pg pg_dump "$@"
           EOF
-          sudo chmod +x /usr/local/bin/pg_dump
-          pg_dump --version
+          chmod +x "$RUNNER_TEMP/pgbin/pg_dump"
+          echo "$RUNNER_TEMP/pgbin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/pgbin/pg_dump" --version
       - name: Set Database URL
         run: |
           echo "CL_DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5432/chainlink_test?sslmode=disable" >> $GITHUB_ENV
