@@ -80,8 +80,23 @@ func (a *ConfidentialHttpAction) SendRequest(ctx context.Context, metadata capab
 		}
 		return nil, caperrors.NewError(err, caperrors.VisibilityPrivate, caperrors.OriginSystem, caperrors.Internal)
 	}
+	if capErr := a.checkResponseSize(ctx, out); capErr != nil {
+		return nil, capErr
+	}
 
 	return out, nil
+}
+
+// checkResponseSize enforces PerWorkflow.ConfidentialHTTP.ResponseSizeLimit on the response body.
+func (a *ConfidentialHttpAction) checkResponseSize(ctx context.Context, out *capabilities.ResponseAndMetadata[*confhttptypes.HTTPResponse]) caperrors.Error {
+	if out == nil || out.Response == nil {
+		return nil
+	}
+	if err := a.validator.ValidateResponseSize(ctx, out.Response.Body); err != nil {
+		a.lggr.Errorw("response validation failed", "bodySize", len(out.Response.Body), "error", err)
+		return caperrors.NewLimitExceededError("response size check failed", err)
+	}
+	return nil
 }
 
 func (a *ConfidentialHttpAction) Initialise(ctx context.Context, dependencies core.StandardCapabilitiesDependencies) error {
