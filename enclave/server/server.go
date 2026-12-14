@@ -566,17 +566,17 @@ func (s *enclaveServer) handleExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// s.configs is replaced on updates, never modified, so it can be shared.
-	s.configLock.Lock()
-	configs := s.configs
-	s.configLock.Unlock()
-	allSigners := configs.AllSigners()
-
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		responseEmitter.WriteErrorResponse(w, "failed to read request body", http.StatusBadRequest)
 		return
 	}
+
+	// s.configs is replaced on updates, never modified, so it can be shared.
+	s.configLock.Lock()
+	configs := s.configs
+	s.configLock.Unlock()
+	allSigners := configs.AllSigners()
 
 	var reqs []types.SignedComputeRequest
 	if err := json.Unmarshal(body, &reqs); err != nil {
