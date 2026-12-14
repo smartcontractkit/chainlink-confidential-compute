@@ -114,6 +114,10 @@ func TestEnclaveConfigHash_Golden(t *testing.T) {
 
 	resp := SetConfigResponse{Config: cfg}
 	require.Equal(t, "b4518a5ab5b47c3b3a016b5d04f9094708e4e406b45b5741b9e325be095e1971", hex.EncodeToString(resp.UserDataHash()))
+
+	// Nodes verify vote attestations over Config alone, so DONName is not attested.
+	named := SetConfigResponse{Config: cfg, DONName: "workflow_1_zone-a_shard-1"}
+	require.Equal(t, resp.UserDataHash(), named.UserDataHash())
 }
 
 // Peer-ID signatures are verified by other nodes, so the payload format is

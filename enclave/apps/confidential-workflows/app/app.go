@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+	"google.golang.org/protobuf/proto"
+
 	confworkflowtypes "github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/actions/confidentialworkflow"
 	"github.com/smartcontractkit/chainlink-common/pkg/contexts"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
@@ -19,8 +22,6 @@ import (
 	"github.com/smartcontractkit/chainlink-confidential-compute/types"
 	"github.com/smartcontractkit/chainlink-confidential-compute/util"
 	sdkpb "github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
-	"golang.org/x/sync/semaphore"
-	"google.golang.org/protobuf/proto"
 )
 
 // confidentialWorkflowsApp is an EnclaveApp that executes CRE workflow WASM binaries inside a TEE.
@@ -74,8 +75,7 @@ type confidentialWorkflowsApp struct {
 	storageFactory    StorageFetcherFactory
 	dispatcher        RemoteDispatcher        // nil = local mode
 	dispatcherFactory RemoteDispatcherFactory // builds dispatcher on first GatewayURL injection
-	lastConfig        types.EnclaveConfig
-	haveConfig        bool
+	lastConfigs       *types.EnclaveConfigs
 }
 
 var _ types.EnclaveApp = (*confidentialWorkflowsApp)(nil)
@@ -247,10 +247,10 @@ func (a *confidentialWorkflowsApp) InjectSettings(raw json.RawMessage) error {
 			a.mu.Unlock()
 			return fmt.Errorf("building remote dispatcher: %w", err)
 		}
-		if a.haveConfig {
-			// Config may have arrived before credentials; apply it now so the
+		if a.lastConfigs != nil {
+			// Configs may have arrived before credentials; apply them now so the
 			// freshly built dispatcher has the vault's MasterPublicKey/T.
-			d.SetConfig(a.lastConfig)
+			d.SetConfig(a.lastConfigs)
 		}
 		a.dispatcher = d
 		a.logger.Infof("[app] remote dispatch enabled (gateway=%s)", req.GatewayURL)
@@ -259,19 +259,19 @@ func (a *confidentialWorkflowsApp) InjectSettings(raw json.RawMessage) error {
 	return nil
 }
 
-// OnConfigUpdate propagates the enclave config to the remote dispatcher so it
-// has the vault's MasterPublicKey and threshold for TDH2 decryption. It also
-// stores the config so a dispatcher built later (credentials can arrive after
-// config) picks it up in InjectSettings.
-func (a *confidentialWorkflowsApp) OnConfigUpdate(config types.EnclaveConfig) {
+// OnConfigUpdate propagates the per-DON enclave configs to the remote dispatcher
+// so it has each DON's signers and the vault's MasterPublicKey and threshold for
+// TDH2 decryption. It also stores them so a dispatcher built later (credentials
+// can arrive after config) picks them up in InjectSettings.
+// configs must not be modified afterwards.
+func (a *confidentialWorkflowsApp) OnConfigUpdate(configs *types.EnclaveConfigs) {
 	a.mu.Lock()
-	a.lastConfig = config
-	a.haveConfig = true
+	a.lastConfigs = configs
 	d := a.dispatcher
 	a.mu.Unlock()
 	if d != nil {
-		d.SetConfig(config)
-		a.logger.Infof("[app] dispatcher config updated: MasterPublicKey=%d bytes, T=%d", len(config.MasterPublicKey), config.T)
+		d.SetConfig(configs)
+		a.logger.Infof("[app] dispatcher config updated: DONs=%v", configs.DONNames())
 	}
 }
 
@@ -323,7 +323,7 @@ func NewTestConfidentialWorkflowsApp(tpe sdkpb.TeeType, lggr logger.Logger, opts
 	return a
 }
 
-func (a *confidentialWorkflowsApp) Execute(requestID [32]byte, appID string, inputData []byte, secretsMap map[string][]byte, emitter types.Emitter, rawSignedRequests ...types.SignedComputeRequest) ([]byte, *types.ExecuteError) {
+func (a *confidentialWorkflowsApp) Execute(requestID [32]byte, appID string, inputData []byte, secretsMap map[string][]byte, emitter types.Emitter, auth types.ExecutionAuth) ([]byte, *types.ExecuteError) {
 	// Bound concurrent executions so a burst can't exhaust the fixed enclave
 	// memory and wedge the VM. Fail fast when full rather than piling on.
 	if !a.limiter.tryAcquire() {
@@ -411,7 +411,8 @@ func (a *confidentialWorkflowsApp) Execute(requestID [32]byte, appID string, inp
 		owner:            execution.GetOwner(),
 		executionID:      execution.GetExecutionId(),
 		orgID:            execution.GetOrgId(),
-		signedRequests:   rawSignedRequests,
+		signedRequests:   auth.SignedRequests,
+		capRegDONName:    auth.CapRegDONName,
 		logger:           a.logger,
 		emitter:          emitter,
 		remoteDispatcher: dispatcher,

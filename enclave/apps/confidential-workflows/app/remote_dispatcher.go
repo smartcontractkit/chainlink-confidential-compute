@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/smartcontractkit/chainlink-common/pkg/capabilities/v2/actions/confidentialrelay"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/teeattestation"
@@ -25,7 +27,6 @@ import (
 	"github.com/smartcontractkit/chainlink-confidential-compute/types"
 	"github.com/smartcontractkit/chainlink-confidential-compute/util"
 	sdkpb "github.com/smartcontractkit/chainlink-protos/cre/go/sdk"
-	"google.golang.org/protobuf/proto"
 )
 
 // sendWithRetry sends a JSON-RPC relay request and decodes/verifies the
@@ -98,11 +99,14 @@ func sendWithRetry[T any](d *remoteDispatcher, ctx context.Context, what, method
 // at runtime. A single instance is shared across all workflow executions;
 // workflowID and requestID are passed per-call.
 type RemoteDispatcher interface {
-	CallCapability(ctx context.Context, workflowID string, owner string, executionID string, orgID string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error)
-	GetSecrets(ctx context.Context, workflowID string, requestID [32]byte, req *sdkpb.GetSecretsRequest, owner string, executionID string, orgID string, signedRequests []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error)
-	// SetConfig updates the dispatcher's enclave config (MasterPublicKey,
-	// threshold, etc.) after the enclave receives its on-chain config.
-	SetConfig(config types.EnclaveConfig)
+	// capRegDONName is the CapReg name of the workflow DON that signed the execution
+	// (ExecutionAuth.CapRegDONName); it selects the config and the gateway route.
+	CallCapability(ctx context.Context, capRegDONName string, workflowID string, owner string, executionID string, orgID string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error)
+	GetSecrets(ctx context.Context, capRegDONName string, workflowID string, requestID [32]byte, req *sdkpb.GetSecretsRequest, owner string, executionID string, orgID string, signedRequests []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error)
+	// SetConfig updates the dispatcher's per-DON enclave configs (MasterPublicKey,
+	// threshold, etc.) after the enclave receives its on-chain configs.
+	// configs must not be modified afterwards.
+	SetConfig(configs *types.EnclaveConfigs)
 }
 
 // --- Implementation ---
@@ -111,7 +115,7 @@ type remoteDispatcher struct {
 	client   *gateway.GatewayClient
 	attestor attestor.Attestor
 	configMu sync.RWMutex
-	config   types.EnclaveConfig
+	configs  *types.EnclaveConfigs
 	logger   logger.Logger
 	keychain keychain.Keychain
 	combiner combiner.Combiner
@@ -131,18 +135,23 @@ type remoteDispatcher struct {
 
 var _ RemoteDispatcher = (*remoteDispatcher)(nil)
 
-func (d *remoteDispatcher) SetConfig(config types.EnclaveConfig) {
+func (d *remoteDispatcher) SetConfig(configs *types.EnclaveConfigs) {
 	d.configMu.Lock()
 	defer d.configMu.Unlock()
-	d.config = config
+	d.configs = configs
 }
 
-// getConfig returns a coherent snapshot of the enclave config. Callers take one
-// snapshot per request so a concurrent SetConfig cannot tear reads mid-execution.
-func (d *remoteDispatcher) getConfig() types.EnclaveConfig {
+// getConfig returns a coherent snapshot of the config of DON capRegDONName.
+// Callers take one snapshot per request so a concurrent SetConfig cannot tear
+// reads mid-execution.
+func (d *remoteDispatcher) getConfig(capRegDONName string) (types.EnclaveConfig, error) {
 	d.configMu.RLock()
 	defer d.configMu.RUnlock()
-	return d.config
+	cfg, ok := d.configs.Get(capRegDONName)
+	if !ok {
+		return types.EnclaveConfig{}, fmt.Errorf("no enclave config for workflow DON %q", capRegDONName)
+	}
+	return cfg, nil
 }
 
 // NewRemoteDispatcher creates a RemoteDispatcher backed by a GatewayClient.
@@ -170,10 +179,14 @@ func NewRemoteDispatcher(
 	if maxEncryptedSharesPerRelayResult <= 0 {
 		maxEncryptedSharesPerRelayResult = types.DefaultMaxEncryptedSharesPerRelayResult
 	}
+	configs := types.NewEnclaveConfigs()
+	if !config.IsZero() {
+		_ = configs.Set("", config) // fresh set: cannot overlap
+	}
 	return &remoteDispatcher{
 		client:                           client,
 		attestor:                         att,
-		config:                           config,
+		configs:                          configs,
 		logger:                           lggr,
 		keychain:                         kc,
 		combiner:                         comb,
@@ -184,7 +197,7 @@ func NewRemoteDispatcher(
 	}
 }
 
-func (d *remoteDispatcher) CallCapability(ctx context.Context, workflowID string, owner string, executionID string, orgID string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error) {
+func (d *remoteDispatcher) CallCapability(ctx context.Context, capRegDONName string, workflowID string, owner string, executionID string, orgID string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error) {
 	payloadBytes, err := proto.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("marshalling capability request: %w", err)
@@ -199,16 +212,23 @@ func (d *remoteDispatcher) CallCapability(ctx context.Context, workflowID string
 	// before the params are hashed and shipped over the gateway.
 	owner = util.HexToAddress(owner).String()
 
-	cfg := d.getConfig()
+	cfg, err := d.getConfig(capRegDONName)
+	if err != nil {
+		return nil, err
+	}
+	// The legacy config ("") parses to default DON / shard 0.
+	donName, shardIndex := types.ParseCapRegDONName(capRegDONName)
 	params := confidentialrelay.CapabilityRequestParams{
-		WorkflowID:    workflowID,
-		Owner:         owner,
-		ExecutionID:   executionID,
-		OrgID:         orgID,
-		ReferenceID:   strconv.Itoa(int(req.GetCallbackId())),
-		CapabilityID:  req.GetId(),
-		Payload:       base64.StdEncoding.EncodeToString(payloadBytes),
-		EnclaveConfig: enclaveConfigFor(cfg),
+		WorkflowID:            workflowID,
+		Owner:                 owner,
+		ExecutionID:           executionID,
+		OrgID:                 orgID,
+		ReferenceID:           strconv.Itoa(int(req.GetCallbackId())),
+		CapabilityID:          req.GetId(),
+		Payload:               base64.StdEncoding.EncodeToString(payloadBytes),
+		EnclaveConfig:         enclaveConfigFor(cfg),
+		WorkflowDonName:       donName,
+		WorkflowDONShardIndex: shardIndex,
 	}
 
 	att, err := d.attest(confidentialrelay.DomainCapabilityExec, params)

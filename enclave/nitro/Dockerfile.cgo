@@ -59,6 +59,10 @@ COPY --from=builder /enclave-app /usr/bin/
 ARG ALLOW_RECONFIG=
 ENV ALLOW_RECONFIG=$ALLOW_RECONFIG
 
+# Go runtime setting for the enclave app: turns off the invalid-pointer check
+# in the garbage collector and the stack copier.
+ENV GODEBUG=invalidptr=0
+
 # Create startup script that initializes chrony and then runs the enclave app.
 RUN echo '#!/bin/sh' > /start.sh && \
     echo 'ip addr replace 127.0.0.1/8 dev lo' >> /start.sh && \

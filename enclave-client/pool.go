@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	urlpkg "net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -87,6 +89,9 @@ type PoolConfig struct {
 	PublicKeyRetriesMax int
 	// PublicKeyRetriesBackoff is the wait between public-key fetch retry attempts.
 	PublicKeyRetriesBackoff time.Duration
+
+	// PublicKeyQueryParams are added to every public key fetch.
+	PublicKeyQueryParams urlpkg.Values
 }
 
 type scopedEmitter struct {
@@ -153,6 +158,9 @@ type enclavePool struct {
 	// Public-key fetch retry settings.
 	publicKeyRetriesMax     int
 	publicKeyRetriesBackoff time.Duration
+
+	publicKeyQueryParams   urlpkg.Values
+	publicKeyQueryParamsMu sync.RWMutex
 }
 
 var _ EnclaveClient = (*enclavePool)(nil)
@@ -197,13 +205,14 @@ func NewPoolWithConfig(
 		requestTimeoutResolverFn: config.RequestTimeoutResolverFn,
 		publicKeyRetriesMax:      config.PublicKeyRetriesMax,
 		publicKeyRetriesBackoff:  config.PublicKeyRetriesBackoff,
+		publicKeyQueryParams:     cloneQueryParams(config.PublicKeyQueryParams),
 	}
 
 	if pool.lggr == nil {
 		pool.lggr = nopLogger{}
 	}
 
-	pool.lggr.Infow("enclave pool created", "nodeCount", len(nodes), "cacheEnabled", config.Cache.EnableCache, "proactiveRefresh", config.Cache.EnableProactiveRefresh, "sessionPersistence", config.Session.EnableSessionPersistence)
+	pool.lggr.Infow("enclave pool created", "nodeCount", len(nodes), "publicKeyQueryParams", config.PublicKeyQueryParams, "cacheEnabled", config.Cache.EnableCache, "proactiveRefresh", config.Cache.EnableProactiveRefresh, "sessionPersistence", config.Session.EnableSessionPersistence)
 
 	if config.Cache.EnableCache {
 		pool.publicKeyCache = util.NewCache[cachedPublicKeyData](&config.Cache.DefaultTTL, &config.Cache.CleanupInterval)
@@ -475,8 +484,35 @@ func (c *enclavePool) UpdateConfig(ctx context.Context, update types.UpdateConfi
 	return errs
 }
 
-// GetConfigs returns each enclave's current config, ordered the same as the pool's
-// node list. Configs are read from /publicKeys and attestation-validated.
+// SetPublicKeyQueryParams replaces the query params added to public key fetches.
+// Cached keys were fetched with the old params, so the cache is flushed on change.
+func (c *enclavePool) SetPublicKeyQueryParams(params urlpkg.Values) {
+	params = cloneQueryParams(params)
+	c.publicKeyQueryParamsMu.Lock()
+	old := c.publicKeyQueryParams
+	c.publicKeyQueryParams = params
+	c.publicKeyQueryParamsMu.Unlock()
+	if maps.EqualFunc(old, params, slices.Equal) {
+		return
+	}
+	c.lggr.Infow("enclave pool public key query params changed", "old", old, "new", params)
+	if c.publicKeyCache != nil {
+		c.publicKeyCache.Flush()
+	}
+}
+
+func cloneQueryParams(params urlpkg.Values) urlpkg.Values {
+	out := make(urlpkg.Values, len(params))
+	for k, v := range params {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+// GetConfigs returns the current config of every enclave it could read, in the
+// pool's node order. Configs are read from /publicKeys and attestation-validated.
+// If some enclaves fail, it returns the configs it read together with an error
+// naming each failed enclave; configs is nil only when none could be read.
 func (c *enclavePool) GetConfigs(ctx context.Context) ([]types.EnclaveConfig, error) {
 	// Per-request timeouts are applied inside getSingleEnclavePublicKey.
 	c.nodesLock.RLock()
@@ -487,30 +523,32 @@ func (c *enclavePool) GetConfigs(ctx context.Context) ([]types.EnclaveConfig, er
 		return nil, errors.New("no enclaves in pool to read config")
 	}
 
-	configs := make([]types.EnclaveConfig, len(nodes))
-	var (
-		errsMu sync.Mutex
-		errs   error
-		g      errgroup.Group
-	)
-
+	results := make([]*types.EnclaveConfig, len(nodes))
+	fetchErrs := make([]error, len(nodes))
+	var g errgroup.Group
 	for i, enclave := range nodes {
 		i, enclave := i, enclave
 		g.Go(func() error {
 			pk, err := c.getSingleEnclavePublicKey(ctx, enclave, [32]byte{})
 			if err != nil {
-				errsMu.Lock()
-				errs = errors.Join(errs, err)
-				errsMu.Unlock()
+				fetchErrs[i] = fmt.Errorf("enclave %x (%s): %w", enclave.EnclaveID, enclave.EnclaveURL, err)
 				return nil
 			}
-			configs[i] = pk.Config
+			results[i] = &pk.Config
 			return nil
 		})
 	}
 	_ = g.Wait()
-	if errs != nil {
-		return nil, errs
+
+	var configs []types.EnclaveConfig
+	for _, cfg := range results {
+		if cfg != nil {
+			configs = append(configs, *cfg)
+		}
+	}
+	if failed := len(nodes) - len(configs); failed > 0 {
+		err := fmt.Errorf("failed to read config from %d/%d enclaves: %w", failed, len(nodes), errors.Join(fetchErrs...))
+		return configs, err
 	}
 	return configs, nil
 }
@@ -773,7 +811,9 @@ func (c *enclavePool) refreshSingleKey(ctx context.Context, enclave types.Enclav
 func (c *enclavePool) getSingleEnclavePublicKey(ctx context.Context, enclave types.Enclave, requestID [32]byte) (*types.EnclavePublicKeyData, error) {
 	enclaveIDHex := hex.EncodeToString(enclave.EnclaveID[:])
 	endpoint := enclave.EnclaveURL + types.PublicKeyPath
-	params := urlpkg.Values{}
+	c.publicKeyQueryParamsMu.RLock()
+	params := cloneQueryParams(c.publicKeyQueryParams)
+	c.publicKeyQueryParamsMu.RUnlock()
 	if requestID != ([32]byte{}) {
 		params.Set("requestID", hex.EncodeToString(requestID[:]))
 	}

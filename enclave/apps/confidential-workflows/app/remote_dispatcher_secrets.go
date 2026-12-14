@@ -55,13 +55,16 @@ func relaySecretsCallbackID(params confidentialrelay.SecretsRequestParams) (int3
 	return int32(binary.BigEndian.Uint32(h[:4]) | 1<<31), nil
 }
 
-func (d *remoteDispatcher) GetSecrets(ctx context.Context, workflowID string, requestID [32]byte, req *sdkpb.GetSecretsRequest, owner string, executionID string, orgID string, signedRequests []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error) {
+func (d *remoteDispatcher) GetSecrets(ctx context.Context, capRegDONName string, workflowID string, requestID [32]byte, req *sdkpb.GetSecretsRequest, owner string, executionID string, orgID string, signedRequests []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error) {
 	keypair, err := d.keychain.GetKeyPairForRequest(requestID)
 	if err != nil {
 		return nil, fmt.Errorf("getting keypair for request: %w", err)
 	}
 
-	cfg := d.getConfig()
+	cfg, err := d.getConfig(capRegDONName)
+	if err != nil {
+		return nil, err
+	}
 
 	// See CallCapability for the rationale; mirror executor.go's normalization
 	// so the relay-DON's strict params.Validate accepts what we send.
@@ -98,6 +101,7 @@ func (d *remoteDispatcher) GetSecrets(ctx context.Context, workflowID string, re
 		// Forwarded to the relay DON as the authorization for this secrets request.
 		SignedComputeRequests: toRelaySignedComputeRequests(signedRequests),
 	}
+	params.WorkflowDonName, params.WorkflowDONShardIndex = types.ParseCapRegDONName(capRegDONName)
 
 	relayCallbackID, err := relaySecretsCallbackID(params)
 	if err != nil {

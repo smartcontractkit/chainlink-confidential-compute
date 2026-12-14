@@ -127,7 +127,7 @@ func TestCallCapability_HappyPath(t *testing.T) {
 	inputAny, err := anypb.New(wrapperspb.String("input-data"))
 	require.NoError(t, err)
 
-	resp, err := d.CallCapability(context.Background(), "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(context.Background(), "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		Payload:    inputAny,
@@ -166,7 +166,7 @@ func TestCallCapability_RemoteError(t *testing.T) {
 		0, 0, 0,
 	)
 
-	resp, err := d.CallCapability(context.Background(), "wf-err", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(context.Background(), "", "wf-err", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		CallbackId: 1,
@@ -185,14 +185,14 @@ func TestCallCapability_RPCError(t *testing.T) {
 	d := NewRemoteDispatcher(
 		gateway.NewGatewayClient(srv.URL, nil),
 		nil,
-		types.EnclaveConfig{},
+		relayDONConfig(newRelaySigners(t, 1), 0),
 		logger.Test(t),
 		nil, nil,
 		signatureverifier.NewEd25519SignatureVerifier(),
 		0, 0, 0,
 	)
 
-	_, err := d.CallCapability(context.Background(), "wf-err", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	_, err := d.CallCapability(context.Background(), "", "wf-err", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		CallbackId: 1,
@@ -425,7 +425,7 @@ func TestCallCapability_VerificationFailures(t *testing.T) {
 				signatureverifier.NewEd25519SignatureVerifier(),
 				0, 0, 0,
 			)
-			_, err := d.CallCapability(context.Background(), "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+			_, err := d.CallCapability(context.Background(), "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 				Id:         "write_ethereum@1.0.0",
 				Method:     "Transmit",
 				CallbackId: 17,
@@ -466,7 +466,7 @@ func TestCallCapability_TolerantToNoise(t *testing.T) {
 		signatureverifier.NewEd25519SignatureVerifier(),
 		0, 0, 0,
 	)
-	resp, err := d.CallCapability(context.Background(), "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(context.Background(), "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		CallbackId: 17,
@@ -508,7 +508,7 @@ func TestCallCapability_ForgedResultCannotWin(t *testing.T) {
 		signatureverifier.NewEd25519SignatureVerifier(),
 		0, 0, 0,
 	)
-	resp, err := d.CallCapability(context.Background(), "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(context.Background(), "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		CallbackId: 17,
@@ -553,7 +553,7 @@ func TestCallCapability_ReportSignaturesIgnoredForQuorum(t *testing.T) {
 		signatureverifier.NewEd25519SignatureVerifier(),
 		0, 0, 0,
 	)
-	resp, err := d.CallCapability(context.Background(), "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(context.Background(), "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "consensus@1.0.0-alpha",
 		Method:     "Report",
 		CallbackId: 17,
@@ -601,7 +601,7 @@ func TestCallCapability_QuorumErrorReportsFields(t *testing.T) {
 		signatureverifier.NewEd25519SignatureVerifier(),
 		0, 0, 0,
 	)
-	_, err := d.CallCapability(context.Background(), "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	_, err := d.CallCapability(context.Background(), "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "consensus@1.0.0-alpha",
 		Method:     "Report",
 		CallbackId: 17,
@@ -742,13 +742,13 @@ type stubRemoteDispatcher struct {
 	lastSignedRequests []types.SignedComputeRequest
 }
 
-func (s *stubRemoteDispatcher) CallCapability(ctx context.Context, workflowID string, owner string, executionID string, orgID string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error) {
+func (s *stubRemoteDispatcher) CallCapability(ctx context.Context, _ string, workflowID string, owner string, executionID string, orgID string, req *sdkpb.CapabilityRequest) (*sdkpb.CapabilityResponse, error) {
 	return s.callCapabilityFn(ctx, workflowID, owner, executionID, orgID, req)
 }
 
-func (s *stubRemoteDispatcher) SetConfig(_ types.EnclaveConfig) {}
+func (s *stubRemoteDispatcher) SetConfig(_ *types.EnclaveConfigs) {}
 
-func (s *stubRemoteDispatcher) GetSecrets(ctx context.Context, workflowID string, requestID [32]byte, req *sdkpb.GetSecretsRequest, owner string, executionID string, orgID string, signedRequests []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error) {
+func (s *stubRemoteDispatcher) GetSecrets(ctx context.Context, _ string, workflowID string, requestID [32]byte, req *sdkpb.GetSecretsRequest, owner string, executionID string, orgID string, signedRequests []types.SignedComputeRequest) ([]*sdkpb.SecretResponse, error) {
 	s.lastSignedRequests = signedRequests
 	if s.getSecretsFn != nil {
 		return s.getSecretsFn(ctx, workflowID, requestID, req, owner, executionID, orgID)
@@ -792,7 +792,7 @@ func TestCallCapability_PopulatesEnclaveConfig(t *testing.T) {
 		0, 0, 0,
 	)
 
-	_, err = d.CallCapability(context.Background(), "wf-cfg", "0xowner", "0000000000000000000000000000000000000000000000000000000000000001", "", &sdkpb.CapabilityRequest{
+	_, err = d.CallCapability(context.Background(), "", "wf-cfg", "0xowner", "0000000000000000000000000000000000000000000000000000000000000001", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		CallbackId: 1,
@@ -849,7 +849,7 @@ func TestCallCapability_SetConfigUpdatesOutgoingConfig(t *testing.T) {
 	)
 
 	call := func() {
-		_, err := d.CallCapability(context.Background(), "wf-cfg", "0xowner", "0000000000000000000000000000000000000000000000000000000000000001", "", &sdkpb.CapabilityRequest{
+		_, err := d.CallCapability(context.Background(), "", "wf-cfg", "0xowner", "0000000000000000000000000000000000000000000000000000000000000001", "", &sdkpb.CapabilityRequest{
 			Id:         "write_ethereum@1.0.0",
 			CallbackId: 1,
 		})
@@ -860,10 +860,94 @@ func TestCallCapability_SetConfigUpdatesOutgoingConfig(t *testing.T) {
 	assert.Equal(t, initial.MasterPublicKey, lastReceived.EnclaveConfig.MasterPublicKey)
 	assert.Equal(t, initial.T, lastReceived.EnclaveConfig.T)
 
-	d.SetConfig(updated)
+	d.SetConfig(enclaveConfigs(t, map[string]types.EnclaveConfig{"": updated}))
 	call()
 	assert.Equal(t, updated.MasterPublicKey, lastReceived.EnclaveConfig.MasterPublicKey)
 	assert.Equal(t, updated.T, lastReceived.EnclaveConfig.T)
+}
+
+func enclaveConfigs(t *testing.T, byDON map[string]types.EnclaveConfig) *types.EnclaveConfigs {
+	t.Helper()
+	configs := types.NewEnclaveConfigs()
+	for donName, cfg := range byDON {
+		require.NoError(t, configs.Set(donName, cfg))
+	}
+	return configs
+}
+
+// TestCallCapability_UsesExecutionDONConfig covers that each call attaches,
+// routes by and verifies against the config of the DON that signed the execution.
+func TestCallCapability_UsesExecutionDONConfig(t *testing.T) {
+	shard0Signers, shard1Signers := newRelaySigners(t, 2), newRelaySigners(t, 4)
+	shard0, shard1 := relayDONConfig(shard0Signers, 1), relayDONConfig(shard1Signers, 1)
+
+	wantRespBytes, err := proto.Marshal(&sdkpb.CapabilityResponse{Response: &sdkpb.CapabilityResponse_Payload{Payload: nil}})
+	require.NoError(t, err)
+	var received confidentialrelay.CapabilityRequestParams
+	var relaySigners []relaySigner
+	srv := httptest.NewServer(jsonRPCHandler(t, func(_ string, params json.RawMessage) (any, error) {
+		received = confidentialrelay.CapabilityRequestParams{}
+		require.NoError(t, json.Unmarshal(params, &received))
+		result := confidentialrelay.CapabilityResponseResult{Payload: base64.StdEncoding.EncodeToString(wantRespBytes)}
+		return signCapabilityBundle(t, result, received, relaySigners), nil
+	}))
+	defer srv.Close()
+
+	d := NewRemoteDispatcher(gateway.NewGatewayClient(srv.URL, nil), nil, types.EnclaveConfig{}, logger.Test(t), nil, nil,
+		signatureverifier.NewEd25519SignatureVerifier(), 0, 0, 0)
+	d.SetConfig(enclaveConfigs(t, map[string]types.EnclaveConfig{"wf": shard0, "wf_shard-1": shard1}))
+	call := func(capRegDONName string) error {
+		_, err := d.CallCapability(context.Background(), capRegDONName, "wf-cfg", "0xowner", "0000000000000000000000000000000000000000000000000000000000000001", "", &sdkpb.CapabilityRequest{
+			Id:         "write_ethereum@1.0.0",
+			CallbackId: 1,
+		})
+		return err
+	}
+
+	relaySigners = shard1Signers
+	require.NoError(t, call("wf_shard-1"))
+	assert.Equal(t, "wf", received.WorkflowDonName)
+	assert.Equal(t, 1, received.WorkflowDONShardIndex)
+	assert.Equal(t, shard1.Signers, received.EnclaveConfig.Signers)
+
+	relaySigners = shard0Signers
+	require.NoError(t, call("wf"))
+	assert.Equal(t, "wf", received.WorkflowDonName)
+	assert.Equal(t, 0, received.WorkflowDONShardIndex)
+	assert.Equal(t, shard0.Signers, received.EnclaveConfig.Signers)
+
+	// Responses signed by another DON's relay nodes do not reach quorum.
+	relaySigners = shard0Signers
+	require.Error(t, call("wf_shard-1"))
+
+	require.ErrorContains(t, call("wf_shard-2"), `no enclave config for workflow DON "wf_shard-2"`)
+}
+
+// TestCallCapability_LegacyConfigHasNoRoute covers that the legacy unnamed
+// config sends no DON name or shard index, so the gateway uses its default DON.
+func TestCallCapability_LegacyConfigHasNoRoute(t *testing.T) {
+	signers := newRelaySigners(t, 2)
+	wantRespBytes, err := proto.Marshal(&sdkpb.CapabilityResponse{Response: &sdkpb.CapabilityResponse_Payload{Payload: nil}})
+	require.NoError(t, err)
+	var raw json.RawMessage
+	srv := httptest.NewServer(jsonRPCHandler(t, func(_ string, params json.RawMessage) (any, error) {
+		raw = params
+		var received confidentialrelay.CapabilityRequestParams
+		require.NoError(t, json.Unmarshal(params, &received))
+		result := confidentialrelay.CapabilityResponseResult{Payload: base64.StdEncoding.EncodeToString(wantRespBytes)}
+		return signCapabilityBundle(t, result, received, signers), nil
+	}))
+	defer srv.Close()
+
+	d := NewRemoteDispatcher(gateway.NewGatewayClient(srv.URL, nil), nil, relayDONConfig(signers, 1), logger.Test(t), nil, nil,
+		signatureverifier.NewEd25519SignatureVerifier(), 0, 0, 0)
+	_, err = d.CallCapability(context.Background(), "", "wf-cfg", "0xowner", "0000000000000000000000000000000000000000000000000000000000000001", "", &sdkpb.CapabilityRequest{
+		Id:         "write_ethereum@1.0.0",
+		CallbackId: 1,
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "workflow_don_name")
+	assert.NotContains(t, string(raw), "workflow_don_shard_index")
 }
 
 // TestOrderRelaySecrets covers PRIV-468 / CL112-16: the relay's secrets are
@@ -982,7 +1066,7 @@ func TestCallCapability_RetriesAfterTransientGatewayFailure(t *testing.T) {
 	inputAny, err := anypb.New(wrapperspb.String("input-data"))
 	require.NoError(t, err)
 
-	resp, err := d.CallCapability(ctx, "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(ctx, "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		Payload:    inputAny,
@@ -1067,7 +1151,7 @@ func TestCallCapability_RetriesWhenGatewayCannotReachRelayDON(t *testing.T) {
 	inputAny, err := anypb.New(wrapperspb.String("input-data"))
 	require.NoError(t, err)
 
-	resp, err := d.CallCapability(ctx, "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	resp, err := d.CallCapability(ctx, "", "wf-cap", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		Payload:    inputAny,
@@ -1106,14 +1190,14 @@ func TestCallCapability_DoesNotRetryTerminalRPCError(t *testing.T) {
 	d := NewRemoteDispatcher(
 		gateway.NewGatewayClient(srv.URL, nil),
 		nil,
-		types.EnclaveConfig{},
+		relayDONConfig(newRelaySigners(t, 1), 0),
 		logger.Test(t),
 		nil, nil,
 		signatureverifier.NewEd25519SignatureVerifier(),
 		0, 0, 0,
 	)
 
-	_, err := d.CallCapability(context.Background(), "wf-term", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
+	_, err := d.CallCapability(context.Background(), "", "wf-term", "0x0123456789abcdef0123456789abcdef01234567", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", &sdkpb.CapabilityRequest{
 		Id:         "write_ethereum@1.0.0",
 		Method:     "Transmit",
 		CallbackId: 1,

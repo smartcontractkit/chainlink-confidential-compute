@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -60,12 +61,13 @@ var mockPeerID3 = p2ptypes.PeerID{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1
 type MockEnclaveClient struct {
 	callCount int
 
-	GetPublicKeysFunc func(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error)
-	ExecuteBatchFunc  func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error)
-	UpdateNodesFunc   func(ctx context.Context, nodes []enclavetypes.Enclave) error
-	UpdateConfigFunc  func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
-	GetConfigsFunc    func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
-	CloseFunc         func() error
+	GetPublicKeysFunc           func(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error)
+	ExecuteBatchFunc            func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error)
+	UpdateNodesFunc             func(ctx context.Context, nodes []enclavetypes.Enclave) error
+	UpdateConfigFunc            func(ctx context.Context, update enclavetypes.UpdateConfigRequest) error
+	GetConfigsFunc              func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error)
+	SetPublicKeyQueryParamsFunc func(params url.Values)
+	CloseFunc                   func() error
 }
 
 func (m *MockEnclaveClient) GetPublicKeys(ctx context.Context, requestID [32]byte, checkRequirements enclavetypes.RequirementsChecker) ([]enclavetypes.EnclavePublicKeyData, error) {
@@ -147,6 +149,12 @@ func (m *MockEnclaveClient) GetConfigs(ctx context.Context) ([]enclavetypes.Encl
 }
 
 func (m *MockEnclaveClient) GetCacheStats() map[string]interface{} { return nil }
+
+func (m *MockEnclaveClient) SetPublicKeyQueryParams(params url.Values) {
+	if m.SetPublicKeyQueryParamsFunc != nil {
+		m.SetPublicKeyQueryParamsFunc(params)
+	}
+}
 
 func (m *MockEnclaveClient) Close() error {
 	if m.CloseFunc != nil {
@@ -1343,6 +1351,44 @@ func TestExecutor_HTTPRedirectIsUserError(t *testing.T) {
 	}
 }
 
+func TestExecutor_HTTPPayloadLimitIsUserError(t *testing.T) {
+	// http-actions runs inside the enclave, so an oversized request/response
+	// surfaces through the guest as an execution failure. The sentinel strings
+	// let the executor classify it as a workflow-author error rather than
+	// infrastructure.
+	for _, sentinel := range []string{enclavetypes.ErrRequestBodyTooLarge, enclavetypes.ErrResponseBodyTooLarge} {
+		t.Run(sentinel, func(t *testing.T) {
+			mockVaultDONCapability := &MockVaultDONCapability{}
+			mockVaultDONCapability.ExecuteFunc = func(ctx context.Context, req capabilities.CapabilityRequest) (capabilities.CapabilityResponse, error) {
+				respAny, err := anypb.New(getValidGetSecretsResponse())
+				require.NoError(t, err)
+				return capabilities.CapabilityResponse{Payload: respAny}, nil
+			}
+			mockVaultDON := framework.VaultDON{CryptographyThreshold: 1, Capability: mockVaultDONCapability}
+
+			enclaveErr := errors.New("failed to execute enclave request. enclave ID: abc, error: " +
+				"execute failed: executing wasm: " + sentinel + " (10485760 bytes)")
+			executeBatchCalls := 0
+			mockEnclaveClient := &MockEnclaveClient{}
+			mockEnclaveClient.ExecuteBatchFunc = func(ctx context.Context, reqs []enclavetypes.SignedComputeRequest, enclaveIDs [][32]byte) ([]enclavetypes.ExecuteResponse, error) {
+				executeBatchCalls++
+				return nil, enclaveErr
+			}
+
+			mockMetrics := NewMockMetrics()
+			_, err := setupAndExecuteExecutor(t, mockEnclaveClient, mockVaultDON, mockMetrics, getDefaultRateLimiter(), 3, 0)
+			require.Error(t, err)
+
+			var capErr caperrors.Error
+			require.True(t, errors.As(err, &capErr), "expected error to unwrap into caperrors.Error")
+			assert.Equal(t, caperrors.OriginUser, capErr.Origin())
+			assert.Equal(t, caperrors.InvalidArgument, capErr.Code())
+			assert.Equal(t, 1, executeBatchCalls, "a user error must short-circuit retries")
+			AssertCalledNTimes(t, mockMetrics, "execute_error", 0)
+		})
+	}
+}
+
 func TestExecutor_WasmExecutionTimeoutIsUserError(t *testing.T) {
 	t.Run("wasm execution timeout short-circuits retries as a user DeadlineExceeded error", func(t *testing.T) {
 		mockVaultDONCapability := &MockVaultDONCapability{}
@@ -2196,6 +2242,28 @@ func sortedMembers(members ...p2ptypes.PeerID) [][]byte {
 	return out
 }
 
+func TestEnsureFreshEnclaves_SetsSignerSetQueryParam(t *testing.T) {
+	var calls []string
+	mc := &MockEnclaveClient{
+		SetPublicKeyQueryParamsFunc: func(params url.Values) {
+			calls = append(calls, params.Get(enclavetypes.SignerSetQueryParam))
+		},
+		UpdateNodesFunc: func(ctx context.Context, _ []enclavetypes.Enclave) error {
+			calls = append(calls, "UpdateNodes")
+			return nil
+		},
+	}
+	node := nodeWith([]p2ptypes.PeerID{mockPeerID1, mockPeerID2}, 0)
+	node.WorkflowDON.Name = "workflow_1_shard-1"
+	exec, _ := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return node })
+
+	require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+	node.WorkflowDON.Name = "workflow_1_shard-2"
+	require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+
+	assert.Equal(t, []string{"workflow_1_shard-1", "UpdateNodes", "workflow_1_shard-2", "UpdateNodes"}, calls)
+}
+
 func TestEnsureFreshEnclaves_ConfigUpdateProposal(t *testing.T) {
 	t.Run("no proposal when membership is unchanged", func(t *testing.T) {
 		var updateCalls int
@@ -2306,6 +2374,53 @@ func TestEnsureFreshEnclaves_ConfigUpdateProposal(t *testing.T) {
 		fail = false
 		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
 		assert.Equal(t, 1, updateCalls, "proposal retried after the transient failure")
+	})
+
+	t.Run("votes using the readable enclave configs when some cannot be read", func(t *testing.T) {
+		members := []p2ptypes.PeerID{mockPeerID1, mockPeerID2}
+		var updateCalls int
+		mc := &MockEnclaveClient{
+			GetConfigsFunc: func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error) {
+				return enclaveConfigsWith(sortedMembers(mockPeerID1, mockPeerID2), 0), errors.New("failed to read config from 1/2 enclaves")
+			},
+			UpdateConfigFunc: func(ctx context.Context, _ enclavetypes.UpdateConfigRequest) error { updateCalls++; return nil },
+		}
+		exec, metrics := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return nodeWith(members, 0) })
+
+		members = []p2ptypes.PeerID{mockPeerID1, mockPeerID2, mockPeerID3}
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		assert.Equal(t, 1, updateCalls)
+		AssertCalledNTimes(t, metrics, "config_update_proposed", 1)
+		AssertCalledNTimes(t, metrics, "config_update_proposal_failed", 0)
+	})
+
+	t.Run("advances baseline only once every enclave config is read", func(t *testing.T) {
+		members := []p2ptypes.PeerID{mockPeerID1, mockPeerID2}
+		partial := true
+		var getCalls, updateCalls int
+		mc := &MockEnclaveClient{
+			GetConfigsFunc: func(ctx context.Context) ([]enclavetypes.EnclaveConfig, error) {
+				getCalls++
+				configs := enclaveConfigsWith(sortedMembers(mockPeerID1, mockPeerID2, mockPeerID3), 0)
+				if partial {
+					return configs, errors.New("failed to read config from 1/2 enclaves")
+				}
+				return configs, nil
+			},
+			UpdateConfigFunc: func(ctx context.Context, _ enclavetypes.UpdateConfigRequest) error { updateCalls++; return nil },
+		}
+		exec, _ := newProposalExecutor(t, getMockKeystore(), mc, func() capabilities.Node { return nodeWith(members, 0) })
+
+		members = []p2ptypes.PeerID{mockPeerID1, mockPeerID2, mockPeerID3}
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		assert.Equal(t, 2, getCalls, "baseline not advanced while an enclave is unread")
+
+		partial = false
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		require.NoError(t, exec.EnsureFreshEnclaves(context.Background()))
+		assert.Equal(t, 3, getCalls, "baseline advanced after a full read")
+		assert.Equal(t, 0, updateCalls)
 	})
 
 	t.Run("fails when enclaves report inconsistent master key", func(t *testing.T) {

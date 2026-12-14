@@ -1525,7 +1525,7 @@ func postEnclaveConfig(t *testing.T, configURL string, config types.EnclaveConfi
 		EnclaveType:   enclaveType,
 		TrustedValues: [][]byte{},
 		Region:        enclaveRegion,
-	}, types.ConfigRequest{Config: configBytes}, &client)
+	}, types.ConfigRequest{Config: configBytes}, &client) //nolint:staticcheck // legacy request
 	require.NoError(t, err)
 }
 
