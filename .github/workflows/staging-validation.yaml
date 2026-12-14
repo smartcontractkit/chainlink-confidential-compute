@@ -5,7 +5,7 @@ on:
     branches:
       - main
       - "release/**"
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -24,9 +24,9 @@ jobs:
 
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         if: steps.skip.outcome == 'skipped'
-        with:
-          fetch-depth: 0
 
-      - name: Check staging validation file
+      - name: Check the PR description for the staging validation sections
         if: steps.skip.outcome == 'skipped'
-        run: .github/scripts/check-staging-validation.sh "origin/${{ github.base_ref }}"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: .github/scripts/check-staging-validation.sh
