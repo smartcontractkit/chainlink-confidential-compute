@@ -1,54 +1,58 @@
 #!/usr/bin/env bash
-# Verifies the current branch adds or updates a staging-validation/*.md file
-# (relative to BASE) and that its required sections have content.
+# Verifies the pull request description contains the staging-validation
+# sections with content.
 #
-# Usage: check-staging-validation.sh [BASE]   (default: origin/main)
+# The body is read from the first argument (a file), else $PR_BODY, else stdin.
+# The CI workflow passes it as $PR_BODY; locally, pipe `gh pr view --json body
+# -q .body` in.
+#
+# Usage: check-staging-validation.sh [FILE]
 set -euo pipefail
 
-base="${1:-origin/main}"
-dir="staging-validation"
 required=("Change" "Validation steps" "Success criteria" "Edge cases and risks")
 
-files=()
-while IFS= read -r f; do
-  case "$(basename "$f")" in
-    TEMPLATE.md | README.md) ;;
-    *) files+=("$f") ;;
-  esac
-done < <(git diff --name-only --diff-filter=AM "${base}...HEAD" -- "${dir}/*.md")
-
-if [ "${#files[@]}" -eq 0 ]; then
-  echo "::error::No ${dir}/*.md file added or modified in this PR."
-  echo "Run 'make staging-validation', fill in the generated file, and commit it."
-  echo "See ${dir}/README.md. Docs/CI/test-only PRs can use the 'no-staging-validation' label."
-  exit 1
+if [ "$#" -ge 1 ]; then
+  body="$(cat "$1")"
+elif [ -n "${PR_BODY:-}" ]; then
+  body="$PR_BODY"
+else
+  body="$(cat)"
 fi
 
-# Prints the body of "## <heading>" with HTML comments and blank lines removed.
+# Strip HTML comments and CRs once, so section detection works on the content
+# GitHub renders.
+clean="$(printf '%s\n' "$body" | tr -d '\r' | perl -0777 -pe 's/<!--.*?-->//gs')"
+
+has_section() {
+  printf '%s\n' "$clean" | awk -v h="$1" '
+    $0 ~ "^##[ \t]+" h "[ \t]*$" { found = 1 }
+    END { exit found ? 0 : 1 }
+  '
+}
+
+# Prints the body of "## <heading>" with blank lines removed.
 section_body() {
-  perl -0777 -pe 's/<!--.*?-->//gs' "$1" |
-    awk -v h="## $2" '
-      $0 == h { on = 1; next }
-      on && /^## / { exit }
-      on && NF { print }
-    '
+  printf '%s\n' "$clean" | awk -v h="$1" '
+    $0 ~ "^##[ \t]+" h "[ \t]*$" { on = 1; next }
+    on && /^## / { exit }
+    on && NF { print }
+  '
 }
 
 failed=0
-for f in "${files[@]}"; do
-  echo "Checking ${f}"
-  for h in "${required[@]}"; do
-    if ! grep -qxF "## ${h}" "$f"; then
-      echo "::error file=${f}::Missing required section '## ${h}'."
-      failed=1
-    elif [ -z "$(section_body "$f" "$h")" ]; then
-      echo "::error file=${f}::Section '## ${h}' is empty."
-      failed=1
-    fi
-  done
+for h in "${required[@]}"; do
+  if ! has_section "$h"; then
+    echo "::error::The PR description is missing the '## ${h}' section."
+    failed=1
+  elif [ -z "$(section_body "$h")" ]; then
+    echo "::error::The PR description's '## ${h}' section is empty."
+    failed=1
+  fi
 done
 
 if [ "$failed" -ne 0 ]; then
+  echo "Add the sections to the PR description; copy staging-validation/TEMPLATE.md."
+  echo "Docs/CI/test-only PRs can use the 'no-staging-validation' label."
   exit 1
 fi
-echo "OK staging validation present: ${files[*]}"
+echo "OK staging validation sections present in the PR description."

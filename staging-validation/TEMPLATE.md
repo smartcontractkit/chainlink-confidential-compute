@@ -1,9 +1,10 @@
 # Staging validation: TITLE
 
 <!--
-Fill in every required section (Change, Validation steps, Success criteria,
-Edge cases and risks). HTML comments are ignored by the CI check, so a section
-containing only these hints counts as empty.
+Paste these sections into the PR description and fill in every required one
+(Change, Validation steps, Success criteria, Edge cases and risks). HTML
+comments are ignored by the CI check, so a section containing only these hints
+counts as empty.
 -->
 
 ## Change
