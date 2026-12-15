@@ -94,10 +94,9 @@ help:
 	echo "Module maintenance:"
 	echo "  make gomodtidy                  Run go mod tidy in every module"
 	echo ""
-	echo "Staging validation (required on every PR, see staging-validation/README.md):"
-	echo "  make staging-validation         Create staging-validation/<random>.md from the template"
-	echo "  make check-staging-validation   Run the CI check against BASE (default origin/main)"
-	echo "  make staging-validation-notes PREV=<ref> [REF=HEAD]  Print the release-notes section"
+	echo "Staging validation (required in every PR description, see staging-validation/README.md):"
+	echo "  make check-staging-validation   Check this PR's description (gh for the body; PR_BODY_FILE=<path> for a file)"
+	echo "  make staging-validation-notes PREV=<ref> [REF=HEAD]  Print release notes from historical files"
 	echo ""
 	echo "Pins (from .github/workflows/go-tests.yaml):"
 	echo "  chainlink        $(CHAINLINK_COMMIT_SHA)"
@@ -341,26 +340,15 @@ gomodtidy:
 	  ( cd "$$dir" && go mod tidy ); \
 	done < <(find "$(REPO_ROOT)" -name go.mod -not -path '*/.git/*' -print0)
 
-BASE ?= origin/main
-
-# Create staging-validation/<random>.md from the template, unless this branch
-# already has one (committed since BASE or untracked).
-.PHONY: staging-validation
-staging-validation:
-	set -euo pipefail; \
-	cd "$(REPO_ROOT)"; \
-	branch="$$(git rev-parse --abbrev-ref HEAD)"; \
-	case "$$branch" in main|release/*|HEAD) echo "Create a feature branch first (on $$branch)"; exit 1;; esac; \
-	existing="$$( { git diff --name-only --diff-filter=A "$(BASE)...HEAD" -- 'staging-validation/*.md'; \
-	  git ls-files --others --exclude-standard -- 'staging-validation/*.md'; } | grep -vE '/(TEMPLATE|README)\.md$$' || true)"; \
-	if [ -n "$$existing" ]; then echo "Already exists: $$existing"; exit 0; fi; \
-	f="staging-validation/$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n').md"; \
-	sed "s|^# Staging validation: TITLE|# Staging validation: $$branch|" staging-validation/TEMPLATE.md > "$$f"; \
-	echo "Created $$f; fill it in and commit it with your PR."
-
+# Check the staging validation sections in this branch's PR description.
+# PR_BODY_FILE=<path> checks a file instead of asking gh.
 .PHONY: check-staging-validation
 check-staging-validation:
-	cd "$(REPO_ROOT)" && .github/scripts/check-staging-validation.sh "$(BASE)"
+	cd "$(REPO_ROOT)" && if [ -n "$(PR_BODY_FILE)" ]; then \
+	  .github/scripts/check-staging-validation.sh "$(PR_BODY_FILE)"; \
+	else \
+	  gh pr view --json body -q .body | .github/scripts/check-staging-validation.sh; \
+	fi
 
 REF ?= HEAD
 
