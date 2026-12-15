@@ -22,7 +22,7 @@ on:
     # Nightly real-enclave run at 07:00 UTC.
     - cron: '0 7 * * *'
 env:
-  CHAINLINK_COMMIT_SHA: 3deeb0e9daa7977efc7194a0a5afd3e047d9bb61
+  CHAINLINK_COMMIT_SHA: 655015dcc6b24ab3853956f76403643d20cca37e
   LEGACY_COMMIT_SHA: c81a7a6bd15999eb3136e7526e8d833d3760755e # release/1.4.8 pin commit; the commit pointing to whatever capability gitref is deployed in Chainlink's plugins.public.yaml: https://github.com/smartcontractkit/chainlink/blob/develop/plugins/plugins.public.yaml.
   LEGACY_ENCLAVE_RELEASE: v1.4.3 # The release tag whose enclave app the legacy-enclaves leg checks out and runs locally as a fake enclave: the release of the confidential-http enclave image in confidential-compute-infra deploy/config/enclave/prod.yaml. The nightly legacy-enclave-drift job flags when it changes.
   # Pinned refs for the supporting CRE Docker images, used as GHCR cache keys.
@@ -168,7 +168,7 @@ jobs:
           echo "GOSUMDB=sum.golang.org" >> $GITHUB_ENV
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
 
       # Explicit cache (not setup-go's built-in) so restore-keys gives a partial
@@ -216,7 +216,7 @@ jobs:
             fi
             cd "$dir"
             # Build each module under its own declared go directive. setup-go
-            # installs the newest toolchain we need (1.27.3, for the
+            # installs the newest toolchain we need (1.27.5, for the
             # framework/capability modules on chainlink-common 390b2a), but the
             # nitro-built enclave/app modules are pinned to go 1.26.x and ship
             # in golang:1.26 images; building them with a newer toolchain than
@@ -346,7 +346,7 @@ jobs:
       - uses: actions/setup-go@v6
         if: steps.cache.outputs.chip_ingress_hit != 'true' || steps.cache.outputs.chip_config_hit != 'true'
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
 
       # ---- chainlink ----
@@ -583,7 +583,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
 
       # Only cache on the ephemeral hosted (fake-enclave) runners. The self-hosted

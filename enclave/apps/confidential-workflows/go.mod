@@ -5,13 +5,13 @@ go 1.27.3
 require (
 	github.com/andybalholm/brotli v1.2.2
 	github.com/doyensec/safeurl v0.2.4
-	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261125002134-3f4179255c11
+	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261210164456-9f7688816b8f
 	github.com/smartcontractkit/chainlink-confidential-compute v0.0.0
 	github.com/smartcontractkit/chainlink-protos/cre/go v0.0.0-20261118180951-353e61fe935a
 	github.com/smartcontractkit/chainlink-protos/storage-service v0.3.0
 	github.com/smartcontractkit/chainlink-protos/workflows/go v0.0.0-20261028174148-0d48af26262a
 	github.com/smartcontractkit/cre-sdk-go v1.17.0-capdev.1
-	github.com/smartcontractkit/tdh2/go/tdh2 v0.0.0-20241009175230-e6634ab1b071
+	github.com/smartcontractkit/tdh2/go/tdh2 v0.0.0-20251120172354-e8ec0386b06c
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/zap v1.28.0
 	golang.org/x/sync v0.22.0
