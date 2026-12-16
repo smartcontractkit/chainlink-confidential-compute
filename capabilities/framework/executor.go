@@ -828,6 +828,8 @@ func (e *RealExecutor) Execute(ctx context.Context, protoBytes []byte, secrets [
 		"metrics_map", len(executeResponses[0].Metrics),
 		"workflow_execution_id", metadata.WorkflowExecutionID)
 	if len(executeResponses[0].MetricEvents) > 0 {
+		members, f := e.getDONMembership()
+		ec := eventContext{shardIndex: e.shardIndex, donN: int32(len(members)), donF: int32(f)}
 		for _, ev := range executeResponses[0].MetricEvents {
 			runLggr.Debugw("re-emitting enclave event", "event", ev.Event, "details", ev.Details)
 			enclaveMetrics.Emit(ev.Event, ev.Details)
@@ -836,14 +838,14 @@ func (e *RealExecutor) Execute(ctx context.Context, protoBytes []byte, secrets [
 				msg, ok := ev.Details["message"].(string)
 				runLggr.Debugw("emitting user_log beholder event", "ok", ok, "msg", msg)
 				if ok {
-					emitUserLog(ctx, runLggr, metadata, e.shardIndex, msg)
+					emitUserLog(ctx, runLggr, metadata, ec, msg)
 				}
 			case "capability_started":
 				capID, _ := ev.Details["capability_id"].(string)
 				method, _ := ev.Details["method"].(string)
 				stepRef := detailInt32(ev.Details, "step_ref")
 				runLggr.Debugw("emitting capability_started beholder event", "capability_id", capID, "method", method, "step_ref", stepRef)
-				emitCapabilityStarted(ctx, runLggr, metadata, e.shardIndex, capID, method, stepRef)
+				emitCapabilityStarted(ctx, runLggr, metadata, ec, capID, method, stepRef)
 			case "capability_finished":
 				capID, _ := ev.Details["capability_id"].(string)
 				method, _ := ev.Details["method"].(string)
@@ -851,7 +853,7 @@ func (e *RealExecutor) Execute(ctx context.Context, protoBytes []byte, secrets [
 				errMsg, _ := ev.Details["error"].(string)
 				stepRef := detailInt32(ev.Details, "step_ref")
 				runLggr.Debugw("emitting capability_finished beholder event", "capability_id", capID, "method", method, "step_ref", stepRef, "success", success, "error", errMsg)
-				emitCapabilityFinished(ctx, runLggr, metadata, e.shardIndex, capID, method, stepRef, success, errMsg)
+				emitCapabilityFinished(ctx, runLggr, metadata, ec, capID, method, stepRef, success, errMsg)
 			}
 		}
 	} else if executeResponses[0].Metrics != nil {
