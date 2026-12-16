@@ -15,13 +15,23 @@ import (
 // eventDomain is the Beholder domain shared by all workflow-engine events.
 const eventDomain = "platform"
 
+// eventContext carries node-local workflow DON fields that RequestMetadata does
+// not contain.
+type eventContext struct {
+	shardIndex uint32
+	donN       int32
+	donF       int32
+}
+
 // creInfoFromMeta builds the v2 CreInfo carried on every workflow-engine event
-// from the host's request metadata.
-func creInfoFromMeta(meta capabilities.RequestMetadata, shardIndex uint32) *eventsv2.CreInfo {
+// from the host's request metadata and node-local workflow DON membership.
+func creInfoFromMeta(meta capabilities.RequestMetadata, ec eventContext) *eventsv2.CreInfo {
 	return &eventsv2.CreInfo{
 		DonID:                   int32(meta.WorkflowDonID),
 		WorkflowDonID:           int32(meta.WorkflowDonID),
-		ShardIndex:              shardIndex,
+		DonN:                    ec.donN,
+		DonF:                    ec.donF,
+		ShardIndex:              ec.shardIndex,
 		WorkflowRegistryAddress: meta.WorkflowRegistryAddress,
 		WorkflowRegistryChain:   meta.WorkflowRegistryChainSelector,
 		EngineVersion:           meta.EngineVersion,
