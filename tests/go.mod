@@ -16,7 +16,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/pkg/errors v0.9.1
 	github.com/rs/zerolog v1.35.1
-	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261210164456-9f7688816b8f
+	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261217224233-7b3933c37528
 	github.com/smartcontractkit/chainlink-confidential-compute v1.5.1
 	github.com/smartcontractkit/chainlink-confidential-compute/enclave-client v0.0.0-00010101000000-000000000000
 	github.com/smartcontractkit/chainlink-confidential-compute/enclave/apps/confidential-workflows v0.0.0-00010101000000-000000000000

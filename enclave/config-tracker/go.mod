@@ -1,12 +1,12 @@
 module github.com/smartcontractkit/chainlink-confidential-compute/enclave/config-tracker
 
-go 1.27.3
+go 1.27.5
 
 replace github.com/smartcontractkit/chainlink-confidential-compute => ../..
 
 require (
 	github.com/ethereum/go-ethereum v1.17.4
-	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261210164456-9f7688816b8f
+	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261217224233-7b3933c37528
 	github.com/smartcontractkit/chainlink-confidential-compute v0.0.0-20250708191655-e9033561ddd9
 	github.com/smartcontractkit/chainlink-evm v0.3.2
 	github.com/smartcontractkit/chainlink-evm/gethwrappers v0.0.0-20261005112317-b723176adfe8
