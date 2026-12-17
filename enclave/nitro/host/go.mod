@@ -1,9 +1,9 @@
 module github.com/smartcontractkit/chainlink-confidential-compute/enclave/nitro/host
 
-go 1.27.3
+go 1.27.5
 
 require (
-	github.com/smartcontractkit/chainlink-common v0.11.2-0.20261210164456-9f7688816b8f
+	github.com/smartcontractkit/chainlink-common v0.12.2
 	github.com/smartcontractkit/chainlink-confidential-compute v0.0.0
 	github.com/smartcontractkit/chainlink-protos/cre/go v0.0.0-20261118180951-353e61fe935a
 	github.com/stretchr/testify v1.12.1
