@@ -126,16 +126,25 @@ func (c *EnclaveConfigs) Default() (string, EnclaveConfig, bool) {
 	return found, cfg.Copy(), true
 }
 
+// LookupDON returns the config for a client that asked for donName and the
+// canonical name of the matching config. The legacy config has the empty name.
+func (c *EnclaveConfigs) LookupDON(donName string) (string, EnclaveConfig, bool) {
+	if cfg, ok := c.configs[donName]; ok {
+		return donName, cfg.Copy(), true
+	}
+	if len(c.configs) == 1 {
+		if cfg, ok := c.configs[""]; ok {
+			return "", cfg.Copy(), true
+		}
+	}
+	return "", EnclaveConfig{}, false
+}
+
 // Lookup returns the config for a client that asked for donName: an exact
 // match, or the legacy config when it is the only one.
 func (c *EnclaveConfigs) Lookup(donName string) (EnclaveConfig, bool) {
-	if cfg, ok := c.Get(donName); ok {
-		return cfg, true
-	}
-	if len(c.configs) == 1 {
-		return c.Get("")
-	}
-	return EnclaveConfig{}, false
+	_, cfg, ok := c.LookupDON(donName)
+	return cfg, ok
 }
 
 // Snapshot returns a copy of all configs by DON name.

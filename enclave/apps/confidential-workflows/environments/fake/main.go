@@ -68,7 +68,10 @@ func main() {
 	}
 	defer cleanup()
 
-	kc := keychain.NewBoxKeychain(logger, rotationOverride, expirationOverride, nil)
+	newKeychain := func() keychain.Keychain {
+		return keychain.NewBoxKeychain(logger, rotationOverride, expirationOverride, nil)
+	}
+	kc := newKeychain()
 	comb := combiner.NewTDH2EasyCombiner()
 
 	// Runtime config is injected by the host over vsock (see host
@@ -129,7 +132,7 @@ func main() {
 	err = runner.StartFakeEnclave(
 		confApp,
 		att,
-		kc,
+		newKeychain,
 		comb,
 		logger,
 		emitter.NewNoOpEmitter(),

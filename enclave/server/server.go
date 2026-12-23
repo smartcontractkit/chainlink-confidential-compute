@@ -36,7 +36,8 @@ type enclaveServer struct {
 	app            types.EnclaveApp
 	attestor       attestor.Attestor
 	logger         *log.Logger
-	keychain       keychain.Keychain
+	keychains      map[string]keychain.Keychain
+	newKeychain    func() keychain.Keychain
 	verifier       signatureverifier.SignatureVerifier
 	combiner       combiner.Combiner
 	configs        *types.EnclaveConfigs
@@ -76,11 +77,14 @@ type RequestTemplate struct {
 	ContentType string   `json:"contentType"`
 }
 
+// NewEnclaveServer creates a server with one keychain per DON. newKeychain
+// creates the legacy single-config keychain and each named DON's keychain.
+// A nil factory creates fresh box keychains with default settings.
 func NewEnclaveServer(
 	app types.EnclaveApp,
 	attestor attestor.Attestor,
 	logger *log.Logger,
-	keychain keychain.Keychain,
+	newKeychain func() keychain.Keychain,
 	verifier signatureverifier.SignatureVerifier,
 	combiner combiner.Combiner,
 	emitter types.Emitter,
@@ -99,12 +103,19 @@ func NewEnclaveServer(
 	if !config.IsZero() {
 		_ = configs.Set("", config) // fresh set: cannot overlap
 	}
+	if newKeychain == nil {
+		newKeychain = func() keychain.Keychain {
+			return keychain.NewBoxKeychain(logger, nil, nil, nil)
+		}
+	}
+	legacyKeychain := newKeychain()
 
 	return &enclaveServer{
 		app:                app,
 		attestor:           attestor,
 		logger:             logger,
-		keychain:           keychain,
+		keychains:          map[string]keychain.Keychain{"": legacyKeychain},
+		newKeychain:        newKeychain,
 		verifier:           verifier,
 		combiner:           combiner,
 		emitter:            emitter,
@@ -115,6 +126,19 @@ func NewEnclaveServer(
 		pendingConfigVotes: pendingConfigVotes,
 		pubKeyAttestations: pubKeyAttestations,
 	}
+}
+
+// keychainForDON returns the isolated keychain for donName, creating it on
+// first use. The empty name is the legacy single-config keychain.
+func (s *enclaveServer) keychainForDON(donName string) keychain.Keychain {
+	s.configLock.Lock()
+	defer s.configLock.Unlock()
+	if kc, ok := s.keychains[donName]; ok {
+		return kc
+	}
+	kc := s.newKeychain()
+	s.keychains[donName] = kc
+	return kc
 }
 
 // Handler returns the HTTP handler for the enclave server.
@@ -150,12 +174,13 @@ func (s *enclaveServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Reque
 
 	// Nodes name their DON; older nodes get the default config.
 	s.configLock.Lock()
+	donName := r.URL.Query().Get(types.SignerSetQueryParam)
 	var config types.EnclaveConfig
 	var ok bool
-	if don := r.URL.Query().Get(types.SignerSetQueryParam); don != "" {
-		config, ok = s.configs.Lookup(don)
+	if donName != "" {
+		donName, config, ok = s.configs.LookupDON(donName)
 	} else {
-		_, config, ok = s.configs.Default()
+		donName, config, ok = s.configs.Default()
 	}
 	s.configLock.Unlock()
 
@@ -168,6 +193,7 @@ func (s *enclaveServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Reque
 	// a single keypair pinned to this request to avoid rotation race conditions.
 	// Accepts both hex encoding (new clients) and base64 encoding (old clients)
 	// for backwards compatibility.
+	kc := s.keychainForDON(donName)
 	var keypairs []keychain.Keypair
 	requestIDParam := r.URL.Query().Get("requestID")
 	if requestIDParam != "" {
@@ -183,7 +209,7 @@ func (s *enclaveServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Reque
 		var requestID [32]byte
 		copy(requestID[:], requestIDBytes)
 
-		kp, err := s.keychain.GetKeyPairForRequest(requestID)
+		kp, err := kc.GetKeyPairForRequest(requestID)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("error retrieving keypair for request: %v", err), http.StatusInternalServerError)
 			return
@@ -191,7 +217,7 @@ func (s *enclaveServer) handleGetPublicKeys(w http.ResponseWriter, r *http.Reque
 		keypairs = []keychain.Keypair{kp}
 	} else {
 		var err error
-		keypairs, err = s.keychain.GetKeyPairs()
+		keypairs, err = kc.GetKeyPairs()
 		if err != nil {
 			http.Error(w, fmt.Sprintf("error retrieving keypairs: %v", err), http.StatusInternalServerError)
 			return
@@ -681,7 +707,7 @@ func (s *enclaveServer) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Retrieve the corresponding ephemeral keypair for this request.
-	keypair, err := s.keychain.GetKeyPair(req.EnclaveEphemeralPublicKey)
+	keypair, err := s.keychainForDON(donName).GetKeyPair(req.EnclaveEphemeralPublicKey)
 	if err != nil {
 		responseEmitter.Emit("keypair_not_found", map[string]any{
 			"error": err.Error(),

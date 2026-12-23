@@ -119,7 +119,7 @@ func setupTestServerWithMockApp(t *testing.T, mockApp types.EnclaveApp) string {
 		mockApp,
 		&mockAttestor{},
 		logger,
-		keychain.NewBoxKeychain(logger, nil, nil, nil),
+		nil,
 		verifier,
 		&mockCombiner{},
 		emitter.NewNoOpEmitter(),
@@ -191,15 +191,18 @@ func TestGetPublicKeysAttestationCache(t *testing.T) {
 	t.Parallel()
 
 	logger := log.New(new(bytes.Buffer), "", 0)
-	kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
-	defer kc.StopKeyRotation()
+	newKeychain := func() keychain.Keychain {
+		kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
+		t.Cleanup(kc.StopKeyRotation)
+		return kc
+	}
 	attestor := &countingAttestor{}
 
 	s := NewEnclaveServer(
 		newMockEnclaveApp(),
 		attestor,
 		logger,
-		kc,
+		newKeychain,
 		signatureverifier.NewEd25519SignatureVerifier(),
 		&mockCombiner{},
 		emitter.NewNoOpEmitter(),
@@ -207,6 +210,7 @@ func TestGetPublicKeysAttestationCache(t *testing.T) {
 		types.EnclaveConfig{MasterPublicKey: []byte("master-public-key"), T: 1},
 		false,
 	)
+	kc := s.keychains[""]
 
 	// Wait for the keychain's initial keypair to be generated.
 	require.Eventually(t, func() bool {
@@ -1506,15 +1510,18 @@ func TestGetPublicKeysAttestationSingleflight(t *testing.T) {
 	t.Parallel()
 
 	logger := log.New(new(bytes.Buffer), "", 0)
-	kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
-	defer kc.StopKeyRotation()
+	newKeychain := func() keychain.Keychain {
+		kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
+		t.Cleanup(kc.StopKeyRotation)
+		return kc
+	}
 	attestor := &blockingAttestor{release: make(chan struct{})}
 
 	s := NewEnclaveServer(
 		newMockEnclaveApp(),
 		attestor,
 		logger,
-		kc,
+		newKeychain,
 		signatureverifier.NewEd25519SignatureVerifier(),
 		&mockCombiner{},
 		emitter.NewNoOpEmitter(),
@@ -1522,6 +1529,7 @@ func TestGetPublicKeysAttestationSingleflight(t *testing.T) {
 		types.EnclaveConfig{MasterPublicKey: []byte("master-public-key"), T: 1},
 		false,
 	)
+	kc := s.keychains[""]
 
 	// Wait for the keychain's initial keypair to be generated.
 	require.Eventually(t, func() bool {

@@ -41,7 +41,7 @@ func OpenNitroAttestor() (attestor.Attestor, func(), error) {
 func StartNitroEnclave(
 	app types.EnclaveApp,
 	att attestor.Attestor,
-	keychain keychain.Keychain,
+	newKeychain func() keychain.Keychain,
 	combiner combiner.Combiner,
 	logger *log.Logger,
 	emitter types.Emitter,
@@ -62,7 +62,7 @@ func StartNitroEnclave(
 		app,
 		att,
 		logger,
-		keychain,
+		newKeychain,
 		verifier,
 		combiner,
 		emitter,
