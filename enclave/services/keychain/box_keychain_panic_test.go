@@ -31,14 +31,14 @@ func newTestKeychain(reader io.Reader) *boxKeychain {
 	}
 }
 
-func TestStartKeyRotation_PanicsOnInitialKeypairFailure(t *testing.T) {
+func TestCreateInitialKeyPair_PanicsOnFailure(t *testing.T) {
 	t.Parallel()
 
 	kc := newTestKeychain(&failingReader{})
 
 	assert.PanicsWithValue(t,
 		"keychain: failed to create initial keypair: failed to generate keypair: simulated entropy failure",
-		func() { kc.startKeyRotation() },
+		func() { kc.createInitialKeyPair() },
 	)
 }
 
@@ -55,6 +55,7 @@ func TestStartKeyRotation_PanicsOnRotationKeypairFailure(t *testing.T) {
 		expiration:        exp,
 		stopRotation:      make(chan struct{}),
 	}
+	kc.createInitialKeyPair()
 
 	assert.PanicsWithValue(t,
 		"keychain: failed to rotate keypair: failed to generate keypair: simulated entropy failure",

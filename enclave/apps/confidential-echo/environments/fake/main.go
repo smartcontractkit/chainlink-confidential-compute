@@ -39,10 +39,13 @@ func main() {
 	}
 	defer cleanup()
 
+	newKeychain := func() keychain.Keychain {
+		return keychain.NewBoxKeychain(logger, rotationOverride, expirationOverride, nil)
+	}
 	err = runner.StartFakeEnclave(
 		app.NewEchoEnclaveApp(),
 		att,
-		keychain.NewBoxKeychain(logger, rotationOverride, expirationOverride, nil),
+		newKeychain,
 		combiner.NewTDH2EasyCombiner(),
 		logger,
 		emitter.NewNoOpEmitter(),

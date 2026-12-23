@@ -43,6 +43,9 @@ func main() {
 	defer cleanup()
 	outboundDialer := proxyclient.NewWorkflowControlledDialer(types.ProxyParentCID, types.ProxyPort)
 
+	newKeychain := func() keychain.Keychain {
+		return keychain.NewBoxKeychain(logger, rotationOverride, expirationOverride, nil)
+	}
 	err = runner.StartFakeEnclave(
 		app.NewHTTPEnclaveApp(
 			util.NewRestrictedHTTPClientWithDialer(outboundDialer.DialContext),
@@ -51,7 +54,7 @@ func main() {
 			}),
 		),
 		att,
-		keychain.NewBoxKeychain(logger, rotationOverride, expirationOverride, nil),
+		newKeychain,
 		combiner.NewTDH2EasyCombiner(),
 		logger,
 		emitter.NewNoOpEmitter(),

@@ -68,4 +68,8 @@ func TestEnclaveConfigs(t *testing.T) {
 	cfg, ok = legacy.Lookup("wf")
 	require.True(t, ok, "the legacy config serves any DON")
 	assert.Equal(t, b, cfg)
+	donName, cfg, ok = legacy.LookupDON("wf")
+	require.True(t, ok)
+	assert.Empty(t, donName, "the legacy config keeps its canonical empty name")
+	assert.Equal(t, b, cfg)
 }

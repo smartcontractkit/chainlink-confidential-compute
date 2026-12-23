@@ -112,9 +112,16 @@ func NewBoxKeychain(
 		stopRotation:      make(chan struct{}),
 	}
 
+	keychain.createInitialKeyPair()
 	go keychain.startKeyRotation()
 
 	return keychain
+}
+
+func (skc *boxKeychain) createInitialKeyPair() {
+	if _, err := skc.CreateKeyPair(); err != nil {
+		panic(fmt.Sprintf("keychain: failed to create initial keypair: %v", err))
+	}
 }
 
 // CreateKeyPair generates a new keypair and stores it in the keychain's cache.
@@ -235,10 +242,6 @@ func (skc *boxKeychain) getKeyID(publicKey []byte) [32]byte {
 func (skc *boxKeychain) startKeyRotation() {
 	ticker := time.NewTicker(skc.rotationFrequency)
 	defer ticker.Stop()
-
-	if _, err := skc.CreateKeyPair(); err != nil {
-		panic(fmt.Sprintf("keychain: failed to create initial keypair: %v", err))
-	}
 
 	for {
 		select {

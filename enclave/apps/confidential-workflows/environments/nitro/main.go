@@ -53,7 +53,10 @@ func main() {
 	}
 	defer cleanup()
 
-	kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
+	newKeychain := func() keychain.Keychain {
+		return keychain.NewBoxKeychain(logger, nil, nil, nil)
+	}
+	kc := newKeychain()
 	comb := combiner.NewTDH2EasyCombiner()
 
 	// A Nitro EIF is measured (PCR), so environment-specific endpoints cannot be
@@ -129,7 +132,7 @@ func main() {
 	err = nitro.StartNitroEnclave(
 		confApp,
 		att,
-		kc,
+		newKeychain,
 		comb,
 		logger,
 		emitter.NewNoOpEmitter(),

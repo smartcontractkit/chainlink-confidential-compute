@@ -193,11 +193,12 @@ func (configRecoveryApp) Execute(_ [32]byte, _ string, input []byte, _ map[strin
 
 func TestHostRestartRecoversConfigFromConfiguredEnclave(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
-	keys := keychain.NewBoxKeychain(logger, nil, nil, nil)
-	t.Cleanup(keys.StopKeyRotation)
-	_, err := keys.CreateKeyPair()
-	require.NoError(t, err)
-	enclave := server.NewEnclaveServer(configRecoveryApp{}, &fake.FakeAttestor{}, logger, keys,
+	newKeychain := func() keychain.Keychain {
+		kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
+		t.Cleanup(kc.StopKeyRotation)
+		return kc
+	}
+	enclave := server.NewEnclaveServer(configRecoveryApp{}, &fake.FakeAttestor{}, logger, newKeychain,
 		signatureverifier.NewEd25519SignatureVerifier(), nil, nil, types.EnclaveConfig{}, false)
 	postCount := 0
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -314,11 +315,12 @@ type testEnclave struct {
 func newTestEnclave(t *testing.T) *testEnclave {
 	t.Helper()
 	logger := log.New(io.Discard, "", 0)
-	keys := keychain.NewBoxKeychain(logger, nil, nil, nil)
-	t.Cleanup(keys.StopKeyRotation)
-	_, err := keys.CreateKeyPair()
-	require.NoError(t, err)
-	enclave := server.NewEnclaveServer(configRecoveryApp{}, &fake.FakeAttestor{}, logger, keys,
+	newKeychain := func() keychain.Keychain {
+		kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
+		t.Cleanup(kc.StopKeyRotation)
+		return kc
+	}
+	enclave := server.NewEnclaveServer(configRecoveryApp{}, &fake.FakeAttestor{}, logger, newKeychain,
 		signatureverifier.NewEd25519SignatureVerifier(), nil, nil, types.EnclaveConfig{}, false)
 	te := &testEnclave{}
 	te.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

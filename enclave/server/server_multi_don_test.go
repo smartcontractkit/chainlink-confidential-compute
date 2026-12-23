@@ -41,20 +41,20 @@ type multiDONServer struct {
 	server  *enclaveServer
 	handler http.Handler
 	app     *authRecordingApp
-	keys    keychain.Keychain
 }
 
 func newMultiDONServer(t *testing.T) *multiDONServer {
 	t.Helper()
 	logger := log.New(io.Discard, "", 0)
-	kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
-	t.Cleanup(kc.StopKeyRotation)
-	_, err := kc.CreateKeyPair()
-	require.NoError(t, err)
 	app := &authRecordingApp{}
-	s := NewEnclaveServer(app, &mockAttestor{}, logger, kc, signatureverifier.NewEd25519SignatureVerifier(),
+	newKeychain := func() keychain.Keychain {
+		kc := keychain.NewBoxKeychain(logger, nil, nil, nil)
+		t.Cleanup(kc.StopKeyRotation)
+		return kc
+	}
+	s := NewEnclaveServer(app, &mockAttestor{}, logger, newKeychain, signatureverifier.NewEd25519SignatureVerifier(),
 		&mockCombiner{}, emitter.NewNoOpEmitter(), types.EnclaveConfig{}, false)
-	return &multiDONServer{t: t, server: s, handler: s.Handler(), app: app, keys: kc}
+	return &multiDONServer{t: t, server: s, handler: s.Handler(), app: app}
 }
 
 func (m *multiDONServer) do(method, path string, body any) *httptest.ResponseRecorder {
@@ -97,7 +97,9 @@ func (m *multiDONServer) configs() map[string]types.EnclaveConfig {
 
 func (m *multiDONServer) execute(signers ...ed25519.PrivateKey) *httptest.ResponseRecorder {
 	m.t.Helper()
-	pairs, err := m.keys.GetKeyPairs()
+	donName, ok := m.server.configs.DONForSigner(signers[0].Public().(ed25519.PublicKey))
+	require.True(m.t, ok)
+	pairs, err := m.server.keychainForDON(donName).GetKeyPairs()
 	require.NoError(m.t, err)
 	req := types.ComputeRequest{
 		RequestID:                 sha256.Sum256([]byte(m.t.Name())),
@@ -285,4 +287,41 @@ func TestHandleExecute_PerDON(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), `signed by DON \"wf_shard-1\"`)
 	})
+}
+
+func TestHandleExecute_RejectsAnotherDONsKeypair(t *testing.T) {
+	t.Parallel()
+	m := newMultiDONServer(t)
+	shard0, shard1 := newDON(t, 1, 0), newDON(t, 1, 0)
+	require.Equal(t, http.StatusOK, m.post(map[string]types.EnclaveConfig{"wf": shard0.config, "wf_shard-1": shard1.config}).Code)
+
+	_, shard0Keys := m.publicKeys("?signerSet=wf")
+	_, shard1Keys := m.publicKeys("?signerSet=wf_shard-1")
+	require.NotEmpty(t, shard0Keys.PublicKeys)
+	require.NotEmpty(t, shard1Keys.PublicKeys)
+	require.NotEqual(t, shard0Keys.PublicKeys[0], shard1Keys.PublicKeys[0])
+
+	execute := func(requestID [32]byte, publicKey []byte, signer ed25519.PrivateKey) *httptest.ResponseRecorder {
+		req := types.ComputeRequest{
+			RequestID:                 requestID,
+			AppID:                     "test",
+			Version:                   "1.0.0",
+			EnclaveEphemeralPublicKey: publicKey,
+		}
+		hash := req.Hash()
+		payload := types.MakePeerIDSignatureDomainSeparatedPayload(util.GetConfidentialComputePayloadPrefix(), hash[:])
+		return m.do(http.MethodPost, types.ExecutePath, []types.SignedComputeRequest{{
+			ComputeRequest: req,
+			Signature:      ed25519.Sign(signer, payload),
+		}})
+	}
+
+	// A request signed by shard 1 cannot reuse a keypair issued to shard 0.
+	w := execute(sha256.Sum256([]byte("cross-don")), shard0Keys.PublicKeys[0], shard1.keys[0])
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "keypair not found")
+
+	// The same signer succeeds with its own DON's keypair.
+	w = execute(sha256.Sum256([]byte("own-don")), shard1Keys.PublicKeys[0], shard1.keys[0])
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }

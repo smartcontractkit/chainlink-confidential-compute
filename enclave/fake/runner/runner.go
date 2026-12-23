@@ -30,7 +30,7 @@ func OpenFakeAttestor() (attestor.Attestor, func(), error) {
 func StartFakeEnclave(
 	app types.EnclaveApp,
 	att attestor.Attestor,
-	keychain keychain.Keychain,
+	newKeychain func() keychain.Keychain,
 	combiner combiner.Combiner,
 	logger *log.Logger,
 	emitter types.Emitter,
@@ -47,7 +47,7 @@ func StartFakeEnclave(
 		app,
 		att,
 		logger,
-		keychain,
+		newKeychain,
 		verifier,
 		combiner,
 		emitter,
